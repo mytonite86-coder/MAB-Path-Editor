@@ -9,6 +9,8 @@ from mongomock_motor import AsyncMongoMockClient
 from motor.motor_asyncio import AsyncIOMotorClient
 
 import server
+from activation_codes import issue_shopify_activation_code
+from cryptography.fernet import Fernet
 from individual_access import (
     individual_order_lines, record_grant, record_refund, record_shopify_individual_refund,
     remember_legacy_projection, remember_shopify_order, resolve_individual_access,
@@ -27,10 +29,12 @@ async def setup(monkeypatch):
     client = AsyncIOMotorClient(uri) if uri else AsyncMongoMockClient()
     db = client["individual_test_" + uuid4().hex]
     monkeypatch.setattr(server, "users_collection", db.users)
+    monkeypatch.setattr(server, "activation_codes_collection", db.activation_codes)
     monkeypatch.setattr(server, "payment_transactions_collection", db.payment_transactions)
     monkeypatch.setattr(server, "activation_codes_collection", db.activation_codes)
     monkeypatch.setattr(server, "shopify_order_states_collection", db.shopify_order_states)
     monkeypatch.setenv("STRIPE_WEBHOOK_SECRET", "fixture-secret")
+    monkeypatch.setenv("MAB_ACTIVATION_ENCRYPTION_KEY", Fernet.generate_key().decode())
     def verify_fixture(**kwargs):
         assert kwargs['secret'] == 'fixture-secret' and kwargs['sig_header'] == 'fixture-signature'
         return json.loads(kwargs['payload'])
@@ -63,7 +67,7 @@ async def test_twin_stripe_purchases_full_refunds_and_replayed_events(setup):
     for n in (1, 2):
         await db.payment_transactions.insert_one({
             "session_id": f"cs_{n}", "user_id": str(owner), "product_id": "mab_s1",
-            "billing_mode": "payment",
+            "billing_mode": "payment", "individual_purchase_schema": 1,
         })
         paid = Event("checkout.session.completed", {
             "id": f"cs_{n}", "payment_intent": f"pi_{n}", "status": "complete",
@@ -86,6 +90,11 @@ async def test_twin_stripe_purchases_full_refunds_and_replayed_events(setup):
     await server.stripe_webhook(refund(2))
     assert not (await view(owner)).is_premium
     assert "mab_s1" not in (await view(owner)).entitlements
+    # A later event with missing attribution cannot restore access as a legacy grant.
+    await server.stripe_webhook(Event("checkout.session.completed", {
+        "id": "cs_2", "status": "complete", "payment_status": "paid", "currency": "usd",
+    }))
+    assert not (await view(owner)).is_premium
 
 
 @pytest.mark.anyio
@@ -108,9 +117,12 @@ async def test_full_shopify_line_revokes_only_its_activation_units(setup):
     ]}
     await remember_shopify_order(db.individual_shopify_orders, "shop", "100",
                                  individual_order_lines(order, "1", "2"))
-    await remember_legacy_projection(db.users, str(owner))
+    codes = []
     for unit in range(1, 4):
-        await record_grant(db.individual_purchases, "shopify", f"shop:100:{unit}", str(owner), f"code-{unit}")
+        issued = await issue_shopify_activation_code(db.activation_codes, "shop", "100", unit=unit)
+        codes.append(issued["code"])
+        assert (await server.activate_premium(server.RedeemActivationRequest(code=issued["code"]),
+                                             {"user_id": str(owner)}))["success"]
     def receipt(line, quantity, subtotal, number):
         return {"id": number, "refund_line_items": [{"line_item_id": line, "quantity": quantity,
                 "subtotal": subtotal}], "transactions": [
@@ -128,6 +140,9 @@ async def test_full_shopify_line_revokes_only_its_activation_units(setup):
     assert (await view(owner)).is_premium
     assert await apply(receipt(19, 1, "30", 4)) == 1
     assert not (await view(owner)).is_premium
+    with pytest.raises(Exception) as denied:
+        await server.activate_premium(server.RedeemActivationRequest(code=codes[-1]), {"user_id": str(owner)})
+    assert denied.value.status_code == 409
 
 
 @pytest.mark.anyio

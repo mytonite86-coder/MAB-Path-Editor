@@ -1022,7 +1022,18 @@ async def apply_premium_upgrade(
         and type(amount) is int and amount > 0
     )
     ledger = users_collection.database.individual_purchases
+    if not verified and (transaction.get("individual_purchase_schema") or transaction.get("individual_payment_intent")):
+        return False
     if verified:
+        bound = await payment_transactions_collection.update_one(
+            {"session_id": session_id, "user_id": user_id, "$or": [
+                {"individual_payment_intent": {"$exists": False}},
+                {"individual_payment_intent": intent},
+            ]},
+            {"$set": {"individual_payment_intent": intent}},
+        )
+        if not bound.matched_count:
+            return False
         if not await remember_legacy_projection(users_collection, user_id):
             return False
         if not await record_grant(ledger, "stripe", intent, user_id, session_id, amount):
@@ -1030,9 +1041,6 @@ async def apply_premium_upgrade(
         grant = await ledger.find_one({"_id": purchase_key("stripe", intent)})
         if is_refunded(grant):
             return False
-        await payment_transactions_collection.update_one(
-            {"session_id": session_id, "user_id": user_id}, {"$set": {"individual_payment_intent": intent}},
-        )
     if transaction.get("processed_upgrade"):
         return True
     if not verified:
@@ -2098,6 +2106,7 @@ async def create_checkout_session(
         "status": "open",
         "payment_status": "pending",
         "processed_upgrade": False,
+        "individual_purchase_schema": 1,
         "created_at": now_iso,
         "updated_at": now_iso,
     }
