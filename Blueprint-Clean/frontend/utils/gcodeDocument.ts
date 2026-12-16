@@ -1,4 +1,5 @@
 import { isAsciiDxf, parseDxfPreview } from './dxfPreview.ts';
+import { executableCode, PROGRAM_WORD } from './toolpathWords.ts';
 
 export type TextDocument = {
   lines: string[];
@@ -237,26 +238,12 @@ function codeBeforeComment(line: string): string {
   return line;
 }
 
-function executableCode(line: string): string {
-  let depth = 0;
-  let tail = false;
-  return [...line].map(character => {
-    if (character === ';' && depth === 0) tail = true;
-    if (tail) return ' ';
-    if (character === '(') { depth += 1; return ' '; }
-    if (character === ')' && depth > 0) { depth -= 1; return ' '; }
-    return depth > 0 ? ' ' : character;
-  }).join('');
-}
-
 function sourceComments(line: string): string[] {
   const comments = [...line.matchAll(/\(([^)]*)\)/g)].map(match => match[1]);
   const semicolon = codeBeforeComment(line).length;
   if (semicolon < line.length) comments.push(line.slice(semicolon + 1));
   return comments;
 }
-
-const PROGRAM_WORD = /([A-Z])\s*([+-]?(?:\d+(?:\.\d*)?|\.\d+))/gi;
 
 /** Preserve the ordered source program without assigning unverified manufacturing ownership. */
 export function parseProgramEvents(lines: readonly string[]): ProgramEvent[] {
