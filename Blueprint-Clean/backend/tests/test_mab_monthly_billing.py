@@ -54,7 +54,8 @@ async def test_current_individual_checkout_preserves_existing_records(isolated_c
     assert captured["metadata"]["product_id"] == "mab_s1.5"
     assert captured["metadata"]["package_id"] == "mab_s1.5_payment"
     assert price["product_data"]["name"] == "M.A.B. S1.5"
-    assert "/MAB-Path-Editor/path?" in captured["success_url"]
+    assert captured["success_url"].startswith("https://mytonite86-coder.github.io/MAB-Path-Editor?")
+    assert "session_id={CHECKOUT_SESSION_ID}" in captured["success_url"]
     assert "checkout=success" in captured["success_url"]
     assert "mab_s1_monthly" not in server.PREMIUM_PACKAGES
     assert await isolated_collections.users.find_one({"_id": old_user["_id"]}) == old_user
