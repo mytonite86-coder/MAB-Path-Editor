@@ -102,9 +102,11 @@ try {
       await page.getByRole('button', { name: /Import CNC File/ }).click();
       await (await ripChooser).setFiles({ name: 'rip.nc', mimeType: 'text/plain',
         buffer: Buffer.from('G21 G90\nG0 X0 Y0\nG1 X10\nM30\n') });
+      await page.getByText('4. M30', { exact: true }).waitFor();
       await page.getByLabel('First cutting line', { exact: true }).fill('3');
       await page.getByRole('button', { name: 'Intentional rip cut', exact: true }).click();
       await page.getByRole('button', { name: 'Save contour evidence', exact: true }).click();
+      await page.getByRole('button', { name: 'Remove evidence for line 3', exact: true }).waitFor();
       await run();
       await page.getByText('The open path is a confirmed intentional rip cut.', { exact: true }).waitFor();
     }
