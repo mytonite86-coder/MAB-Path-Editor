@@ -1,6 +1,6 @@
 # Stage 7 owner checklist
 
-**Current recommendation: NO-GO.** Legacy individual M.A.B. grants share the same account entitlement across purchase routes. The deployed records and session checks do not establish a complete purchase-to-grant mapping. Revoking the shared flag on receipt of an individual refund can take away an unrelated paid grant. Before launch, reconcile historical grants, record future grants by purchase, and make export authorization recheck the remaining valid grant. This release candidate enforces itemized, verified refunds for the new institutional purchase records. Ambiguous refund evidence needs owner review. Four owner-fixture tests remain unverified.
+**Current recommendation: NO-GO for launch pending the owner gates below.** Stage 6A added purchase-scoped individual refund tracking and a fresh server check before individual copy/export. Four owner-fixture tests are still unverified. Historical aggregate access without verified provenance is retained for review.
 
 ## Catalog and private checkout
 
@@ -24,6 +24,13 @@
 - Configure classroom `orders/paid`, `orders/cancelled`, and `refunds/create` subscriptions on the verified shop to the API origin plus `/api/shopify/webhooks/classroom-orders-paid`, `/api/shopify/webhooks/classroom-orders-cancelled`, and `/api/shopify/webhooks/classroom-refunds-create`, respectively. Do not change the commercial destinations. Check incoming signatures and attribution from fixtures before public access.
 - Preserve existing `MONGO_URL`, `DB_NAME`, `JWT_SECRET`, `MAB_ACTIVATION_ENCRYPTION_KEY`, `MAB_LICENSE_FROM_EMAIL` and the three Gmail OAuth sender settings. Do not rotate secrets as part of this release. Classroom licensing uses two additive MongoDB collections, `classroom_licenses` and `classroom_purchases`. Use MongoDB 7 or verify the production version in a disposable copy. Verify unique code-hash index creation, existing commercial indexes, and database backup/restore. Review any earlier institutional records without original line IDs or tier attribution before enabling automated refunds for those records.
 - No Stripe setup is part of this checklist. Payment providers are outside classroom seat validation, session release, and export authorization.
+
+## Individual refund readiness
+
+- Run `python individual_reconcile.py` in the backend environment for a read-only historical inventory. For a reviewed environment, `--apply` records attributable Shopify code units and Stripe transaction references. It preserves uncertain legacy access. After the owner has established that a specific account’s entire paid history is represented, require a review reference before using `--apply --confirm-grants-complete ACCOUNT_ID --review-reference CASE`. Never clear the fallback on an incomplete history.
+- Keep the existing individual Shopify paid and refund destinations. Verify a settled full refund for a single eligible line matches its original paid line ID, exact USD subtotal and unit quantity. Refunds with incomplete payment evidence, older orders lacking a line snapshot, and partial quantities of a multi-code line go to manual review. Do not choose an arbitrary activated code.
+- For existing individual Stripe webhook delivery, the owner separately confirms delivery of `charge.refunded` through the already configured signed Stripe endpoint. Only a fully settled, exact-amount USD charge refund with a matching verified payment-intent reference qualifies. No Stripe configuration or network call is required for the repository verification.
+- In staging with fixtures, activate two individual purchases under the same account. Replay a verified refund on the first and verify export still works. Refund the second and confirm a previously opened tab cannot export. Verify historical grandfathered access separately. Validate any native-only store purchase representation before rollout to that channel. Pause if a valid legacy grant is not recognized.
 
 ## Sequence after owner authorization
 
