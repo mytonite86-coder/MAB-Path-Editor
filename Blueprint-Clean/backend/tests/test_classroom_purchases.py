@@ -1,0 +1,188 @@
+import asyncio
+import base64
+import hashlib
+import hmac
+import json
+import os
+from datetime import datetime, timedelta, timezone
+from uuid import uuid4
+
+import httpx
+import pytest
+from cryptography.fernet import Fernet
+from fastapi import FastAPI
+from mongomock_motor import AsyncMongoMockClient
+from motor.motor_asyncio import AsyncIOMotorClient
+
+from classroom_licenses import issue_classroom_license, register_classroom_routes
+from classroom_purchases import purchase_key
+from classroom_shopify import expansion_reference, register_classroom_shopify_routes
+from server import verified_shopify_webhook
+
+
+SHOP = "classroom-fixture.myshopify.com"
+BUYER = "department@example.org"
+SECRET = b"classroom-fixture-webhook"
+
+
+def order(number=100, variant=91, size=3, price="21.00", **changes):
+    return {
+        "id": number, "financial_status": "paid", "currency": "USD",
+        "email": BUYER, "total_price": str(float(price) * size),
+        "line_items": [{"variant_id": variant, "quantity": size, "price": price}],
+        **changes,
+    }
+
+
+async def event(client, suffix, topic, payload, *, signed=True):
+    body = json.dumps(payload).encode()
+    signature = base64.b64encode(hmac.new(SECRET, body, hashlib.sha256).digest()).decode()
+    return await client.post("/shopify/webhooks/classroom-" + suffix, content=body, headers={
+        "X-Shopify-Hmac-Sha256": signature if signed else "invalid",
+        "X-Shopify-Shop-Domain": SHOP, "X-Shopify-Topic": topic,
+    })
+
+
+async def paid(client, payload):
+    return await event(client, "orders-paid", "orders/paid", payload)
+
+
+async def activate(client, code, seat):
+    key = await client.post("/classroom/challenge", json={"code": code, "seat": seat})
+    assert key.status_code == 200, key.text
+    secret = key.json()["key"]
+    result = await client.post("/classroom/activate", json={"code": code, "key": secret})
+    assert result.status_code == 200, result.text
+    return secret
+
+
+@pytest.fixture
+def anyio_backend():
+    return "asyncio"
+
+
+@pytest.fixture
+async def setup(monkeypatch):
+    uri = os.environ.get("MAB_TEST_CLASSROOM_MONGO")
+    client = AsyncIOMotorClient(uri) if uri else AsyncMongoMockClient()
+    db = client["mab_purchase_test_" + uuid4().hex]
+    await db.licenses.create_index("code_hash", unique=True)
+    for key, value in {
+        "SHOPIFY_SHOP_DOMAIN": SHOP, "SHOPIFY_WEBHOOK_SECRET": SECRET.decode(),
+        "MAB_ACTIVATION_ENCRYPTION_KEY": Fernet.generate_key().decode(),
+        "MAB_CLASSROOM_EDUCATION_VARIANT_ID": "91",
+        "MAB_CLASSROOM_EXPANSION_VARIANT_ID": "92",
+        "MAB_CLASSROOM_PROMOTION_VARIANT_ID": "93",
+        "MAB_CLASSROOM_PROMOTION_ENABLED": "false",
+    }.items():
+        monkeypatch.setenv(key, value)
+    sent = []
+    unavailable = [False]
+
+    def send(*args):
+        if unavailable[0]:
+            raise RuntimeError("Fixture mail outage")
+        sent.append(args)
+
+    app = FastAPI()
+    register_classroom_routes(app, db.licenses)
+    register_classroom_shopify_routes(app, db.orders, db.licenses, verified_shopify_webhook, send)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as api:
+        yield api, db, sent, unavailable
+    await client.drop_database(db.name)
+    client.close()
+
+
+@pytest.mark.anyio
+async def test_paid_concurrent_retries_issue_one_lifetime_license(setup):
+    api, db, sent, _ = setup
+    responses = await asyncio.gather(*(paid(api, order()) for _ in range(8)))
+    assert any(r.json().get("status") == "delivered" for r in responses)
+    assert all(r.status_code in (200, 503) for r in responses)
+    assert (await paid(api, order())).json()["status"] == "already_delivered"
+    assert await db.licenses.count_documents({}) == 1
+    assert len(sent) == 1
+    assert sent[0][:2] == (BUYER, "100")
+    assert sent[0][3:] == (3, 3, None)
+    await activate(api, sent[0][2], 3)
+    assert (await api.post("/classroom/challenge", json={"code": sent[0][2], "seat": 4})).status_code == 401
+    assert (await paid(api, order(size=4))).status_code == 409
+
+
+@pytest.mark.anyio
+async def test_unpaid_unapproved_and_invalid_events_never_issue_access(setup):
+    api, db, sent, _ = setup
+    for payload in (order(financial_status="pending"), order(financial_status="partially_paid"),
+                    order(cancelled_at="2030-01-01"), order(refunds=[{}]), order(test=True)):
+        assert (await paid(api, payload)).json()["status"] == "ignored"
+    assert (await paid(api, order(price="0.00"))).status_code == 409
+    assert (await paid(api, order(variant=93, price="15.00"))).status_code == 409
+    assert (await paid(api, order(total_discounts="2.00"))).status_code == 409
+    assert (await paid(api, order(currency="CAD"))).status_code == 409
+    assert (await event(api, "orders-paid", "orders/paid", order(), signed=False)).status_code == 401
+    assert not sent and await db.licenses.count_documents({}) == 0
+
+
+@pytest.mark.anyio
+async def test_review_hold_before_purchase_and_no_revocation_after_delivery(setup):
+    api, db, sent, _ = setup
+    assert (await event(api, "orders-cancelled", "orders/cancelled", {"id": 100})).status_code == 200
+    assert (await paid(api, order())).json()["status"] == "review_required"
+    assert not sent
+    assert (await paid(api, order(101))).status_code == 200
+    code = sent[0][2]
+    key = await activate(api, code, 1)
+    assert (await event(api, "refunds-create", "refunds/create", {"order_id": 101})).status_code == 200
+    assert (await paid(api, order(101))).json()["status"] == "review_required"
+    assert (await api.post("/classroom/validate", json={"key": key})).status_code == 200
+    assert (await db.orders.find_one({"_id": purchase_key("shopify:" + SHOP, "101")}))["review_required"]
+
+
+@pytest.mark.anyio
+async def test_expansion_is_bound_to_buyer_and_adds_seats_once(setup):
+    api, db, sent, _ = setup
+    await paid(api, order())
+    code = sent[0][2]
+    key = await activate(api, code, 1)
+    reference = expansion_reference(SHOP, "100", BUYER)
+    expansion = order(102, variant=92, size=2,
+                      note_attributes=[{"name": "mab_classroom_expansion", "value": reference}])
+    assert (await paid(api, {**expansion, "email": "other@example.org"})).status_code == 409
+    assert (await paid(api, {**expansion, "note_attributes": []})).status_code == 409
+    assert (await paid(api, expansion)).json()["seat_capacity"] == 5
+    assert (await paid(api, expansion)).json()["status"] == "already_delivered"
+    assert len(sent) == 2 and sent[1][2] is None
+    assert await db.licenses.count_documents({}) == 1
+    assert (await api.post("/classroom/validate", json={"key": key})).json()["capacity"] == 5
+    await activate(api, code, 5)
+
+
+@pytest.mark.anyio
+async def test_mail_outage_retries_without_reissuing_or_disabling_lifetime_access(setup):
+    api, db, sent, unavailable = setup
+    await paid(api, order())
+    key = await activate(api, sent[0][2], 1)
+    unavailable[0] = True
+    assert (await paid(api, order(103))).status_code == 503
+    assert (await api.post("/classroom/validate", json={"key": key})).status_code == 200
+    unavailable[0] = False
+    assert (await paid(api, order(103))).json()["status"] == "delivered"
+    assert await db.licenses.count_documents({}) == 2
+    assert len(sent) == 2
+
+
+@pytest.mark.anyio
+async def test_authorized_promotion_and_operator_pilot_are_time_limited(setup, monkeypatch):
+    api, db, sent, _ = setup
+    expiry = datetime.now(timezone.utc) + timedelta(days=1)
+    monkeypatch.setenv("MAB_CLASSROOM_PROMOTION_ENABLED", "true")
+    monkeypatch.setenv("MAB_CLASSROOM_PROMOTION_EXPIRES_AT", expiry.isoformat())
+    assert (await paid(api, order(104, variant=93, price="15.00"))).status_code == 200
+    assert sent[0][-1] == expiry
+    await activate(api, sent[0][2], 1)
+    pilot = await issue_classroom_license(db.licenses, "approved-free-pilot", 2, pilot_expires_at=expiry)
+    await activate(api, pilot, 2)
+    assert len(sent) == 1
+    await db.licenses.update_many({}, {"$set": {"expires_at": datetime.now(timezone.utc) - timedelta(days=1)}})
+    assert (await api.post("/classroom/challenge", json={"code": pilot, "seat": 2})).status_code == 401
+    assert (await api.post("/classroom/challenge", json={"code": sent[0][2], "seat": 1})).status_code == 401

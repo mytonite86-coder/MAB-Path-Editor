@@ -43,6 +43,7 @@ from checkout_attribution import (
 )
 from subscription_policy import has_any_entitlement, subscription_access_action
 from classroom_licenses import register_classroom_routes
+from classroom_shopify import register_classroom_shopify_routes
 from activation_codes import (
     SHOPIFY_MAB_PRODUCT_ID,
     SHOPIFY_MAB_VARIANT_ID,
@@ -67,6 +68,7 @@ from shopify_delivery import (
     normalize_shopify_customer_email,
     send_shopify_activation_email,
     send_shopify_fulfillment_email,
+    send_classroom_purchase_email,
 )
 from fulfillment_router import build_fulfillment_route
 from password_reset import register_password_reset_routes
@@ -2241,6 +2243,10 @@ async def readiness_check():
 # Include the router in the main app
 register_password_reset_routes(api_router, lambda: (users_collection, password_reset_limits))
 register_classroom_routes(api_router, db.classroom_licenses)
+register_classroom_shopify_routes(
+    api_router, db.classroom_purchases, db.classroom_licenses,
+    verified_shopify_webhook, send_classroom_purchase_email,
+)
 app.include_router(api_router)
 
 app.add_middleware(
