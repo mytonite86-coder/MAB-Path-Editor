@@ -10,6 +10,7 @@ const browser = await chromium.launch({ headless: true });
 try {
   for (const width of [1100, 390]) {
     const page = await browser.newPage({ viewport: { width, height: 850 }, acceptDownloads: true });
+    let premium = true;
     await page.route('**/*', async route => {
       const url = new URL(route.request().url());
       if (url.origin === 'http://127.0.0.1:4173' && url.pathname === '/MAB-Path-Editor/path') {
@@ -23,7 +24,7 @@ try {
         };
         return route.request().method() === 'OPTIONS' ? route.fulfill({ status: 204, headers })
           : route.fulfill({ headers, json: {
-            id: 'local', email: 'fixture@example.invalid', username: 'Fixture', is_premium: true,
+            id: 'local', email: 'fixture@example.invalid', username: 'Fixture', is_premium: premium,
           } });
       }
       return url.hostname === '127.0.0.1' || url.protocol === 'blob:' ? route.continue() : route.abort();
@@ -110,7 +111,13 @@ try {
       await run();
       await page.getByText('The open path is a confirmed intentional rip cut.', { exact: true }).waitFor();
     }
-    console.log('Checker browser flow passed at ' + width + ' px');
+    let staleDownloads = 0;
+    page.on('download', () => { staleDownloads += 1; });
+    premium = false;
+    await page.getByText('Export', { exact: true }).click();
+    await page.waitForURL('**/upgrade');
+    assert.equal(staleDownloads, 0);
+    console.log('Checker and fresh export authorization passed at ' + width + ' px');
     await page.close();
   }
 } finally {

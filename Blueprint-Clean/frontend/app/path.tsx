@@ -19,6 +19,7 @@ import * as Clipboard from 'expo-clipboard';
 import { useClassroom } from '../context/ClassroomContext';
 import ClassroomSignIn from '../components/ClassroomSignIn';
 import { useAuth } from '../context/AuthContext';
+import { API_URL } from '../config/api';
 import { useRouter } from 'expo-router';
 import {
   importControllerDocument,
@@ -60,11 +61,44 @@ export default function Path() {
   const previewTop = useRef(0);
 const previewScrollRef = useRef<ScrollView>(null);
 const isSyncingScroll = useRef(false);
- const { user, isGuest, isPro, checkoutMessage } = useAuth();
+ const { user, token, isGuest, checkoutMessage } = useAuth();
   const classroom = useClassroom();
-  const commercialExport = !isGuest && !!user && isPro;
   const canEdit = (!isGuest && !!user) || classroom.phase === 'active';
-  const authorizeExport = classroom.seat ? classroom.authorizeExport : undefined;
+  const exportIdentity = useRef<string | null>(null);
+  exportIdentity.current = !isGuest && user ? token : null;
+  useEffect(() => () => { exportIdentity.current = null; }, []);
+  const authorizeExport = async () => {
+    const identity = exportIdentity.current;
+    if (identity) {
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 8000);
+      try {
+        const response = await fetch(API_URL + '/api/auth/me', {
+          headers: { Authorization: 'Bearer ' + identity },
+          cache: 'no-store',
+          signal: controller.signal,
+        });
+        const currentUser = response.ok ? await response.json() : null;
+        if (exportIdentity.current !== identity) return false;
+        if (currentUser?.id === user?.id && currentUser?.is_premium === true) return true;
+        if (!classroom.seat && response.status >= 500) {
+          setEditError('Connect to M.A.B. to verify export access.');
+          return false;
+        }
+      } catch {
+        if (!classroom.seat) {
+          setEditError('Connect to M.A.B. to verify export access.');
+          return false;
+        }
+      } finally {
+        clearTimeout(timeout);
+      }
+      if (exportIdentity.current !== identity) return false;
+    }
+    if (classroom.seat) return classroom.authorizeExport();
+    router.push('/upgrade');
+    return false;
+  };
 
   const router = useRouter();
  const [selectedLine, setSelectedLine] = useState<number | null>(null);
@@ -227,7 +261,7 @@ return (
     {!!classroom.notice && <Text accessibilityRole="alert" style={styles.panelText}>{classroom.notice}</Text>}
     <View style={[styles.primaryActions, isCompact && styles.primaryActionsCompact]}>
       <View style={styles.primaryActionSlot}>
-        <NestingWorkspace canExport={commercialExport} authorizeClassroomExport={authorizeExport} onUpgrade={() => router.push('/upgrade')} />
+        <NestingWorkspace authorizeExport={authorizeExport} />
       </View>
       <TouchableOpacity
       accessibilityRole="button"
@@ -753,10 +787,7 @@ return (
 <TouchableOpacity
   style={styles.toolButton}
   onPress={async () => {
-if (!commercialExport) {
-  if (!authorizeExport) { router.push('/upgrade'); return; }
-  if (!await authorizeExport()) return;
-}
+if (!await authorizeExport()) return;
 
   await Clipboard.setStringAsync(serializeTextDocument(currentDocument()));
 }}
@@ -767,10 +798,7 @@ if (!commercialExport) {
 <TouchableOpacity
   style={styles.toolButton}
   onPress={async () => {
-    if (!commercialExport) {
-      if (!authorizeExport) { router.push('/upgrade'); return; }
-      if (!await authorizeExport()) return;
-    }
+    if (!await authorizeExport()) return;
     try {
       const sourceDocument = currentDocument();
       const content = serializeTextDocument(sourceDocument);
