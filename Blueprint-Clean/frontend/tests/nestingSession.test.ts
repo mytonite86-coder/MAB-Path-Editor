@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 
 import { importControllerDocument, interpretToolpath, parseTextDocument, serializeTextDocument } from '../utils/gcodeDocument.ts';
+import { checkEducationalRules } from '../utils/educationalChecks.ts';
 import {
   assertSourcesPreserved,
   cancelActivePart,
@@ -93,6 +94,32 @@ test('first program establishes the verified family and incompatible programs fa
   session = confirmActivePart(session);
   const incompatible = importControllerDocument(encoder.encode('G21\nG90\nG00X0Y0\nG01X1Y1\nM30\n'));
   assert.throws(() => importActivePart(session, incompatible, 'Other'), /must match the CNC program family/);
+});
+
+test('educational findings leave export readiness and original source bytes intact', () => {
+  const document = parseTextDocument([
+    '%', 'G70', 'G91', 'M86', 'G00X0Y0', 'M21',
+    'G01X2Y0', 'G01X0Y2', 'G01X-2Y0', 'G01X0Y-2', 'M20', 'M30', '',
+  ].join('\r\n'));
+  const original = serializeTextDocument(document);
+  const active = importActivePart(createNestSession(20, 20, 'bottom-left'), document, 'Widget');
+  const confirmed = confirmActivePart(active);
+  const originalExport = serializeTextDocument(exportCombinedNest(confirmed));
+  const blockedBefore = exportReadiness(active);
+  const findings = checkEducationalRules(document.lines, {
+    geometry: { dialect: 'messer' }, boundaryReference: 'finished',
+    thickness: { unit: 'in', value: 0.25 },
+    contours: { 6: { boundary: [6, 9], pierceAtRunStart: true } },
+    process: { minLeadLength: { unit: 'in', value: 0.125 } },
+  });
+  assert.ok(findings.some(finding => finding.status === 'PASS'));
+  assert.ok(findings.some(finding => finding.status === 'FLAG'));
+  assert.ok(findings.some(finding => finding.status === 'UNVERIFIABLE'));
+  assert.equal(serializeTextDocument(document), original);
+  assert.equal(exportReadiness(active), blockedBefore);
+  assert.throws(() => exportCombinedNest(active), /Confirm or cancel/);
+  assert.equal(serializeTextDocument(exportCombinedNest(confirmed)), originalExport);
+  assertSourcesPreserved(confirmed);
 });
 
 test('verified duplicate export keeps one wrapper and one final terminator', () => {

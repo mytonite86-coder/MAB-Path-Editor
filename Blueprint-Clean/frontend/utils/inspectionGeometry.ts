@@ -118,6 +118,25 @@ function inside(point: Point, boundary: Boundary) {
   return enclosed;
 }
 
+/** Measure against a previously verified closed contour using the same bounded chords as spacing. */
+export function measurePointToContour(point: Point, moves: readonly Move[], roundoffMm: number) {
+  const boundary = sampleBoundary(moves, MAX_TOPOLOGY_EDGES, roundoffMm);
+  if (!boundary) return undefined;
+  let distanceMm = Infinity;
+  let sourceLine = moves[0].sourceLine;
+  for (const edge of boundary.edges) {
+    const distance = projectionDistance(point, edge);
+    if (distance < distanceMm) {
+      distanceMm = distance;
+      sourceLine = edge.sourceLine;
+    }
+  }
+  return {
+    distanceMm, sourceLine, uncertaintyMm: boundary.errorMm,
+    inside: distanceMm > boundary.errorMm ? inside(point, boundary) : undefined,
+  };
+}
+
 function isSimple(boundary: Boundary) {
   const { edges } = boundary;
   if (edges.length < 3) return false;
