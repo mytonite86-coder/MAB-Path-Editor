@@ -81,14 +81,16 @@ try {
       await page.getByRole('button', { name: 'Finished edges' }).click();
       await run();
       await flag.waitFor();
-      await page.getByRole('button', { name: /Select source line 3(?:, checker warning)?$/ }).first().click();
+      await page.getByRole('button', { name: 'Show FLAG', exact: true }).click();
+      await page.getByRole('button', { name: 'Go to line 3', exact: true }).first().click();
+      await page.getByText('Selected line: 3', { exact: true }).waitFor();
       await page.getByLabel('Source X', { exact: true }).fill('8');
       await page.getByText('Apply Changes', { exact: true }).click();
       await flag.waitFor({ state: 'detached' });
       assert.equal(await page.locator('[data-testid^="checker-warning-"]').count(), 0);
       await run();
       await passes.waitFor();
-      await page.getByRole('button', { name: 'Select source line 3', exact: true }).first().click();
+      await page.getByRole('button', { name: 'Go to line 3', exact: true }).first().click();
       await page.getByLabel('Source X', { exact: true }).fill('10');
       await page.getByText('Apply Changes', { exact: true }).click();
       await run();
@@ -96,6 +98,15 @@ try {
       const restoredExport = page.waitForEvent('download');
       await page.getByText('Export', { exact: true }).click();
       assert.equal((await restoredExport).suggestedFilename(), 'checker.nc');
+      const ripChooser = page.waitForEvent('filechooser');
+      await page.getByRole('button', { name: /Import CNC File/ }).click();
+      await (await ripChooser).setFiles({ name: 'rip.nc', mimeType: 'text/plain',
+        buffer: Buffer.from('G21 G90\nG0 X0 Y0\nG1 X10\nM30\n') });
+      await page.getByLabel('First cutting line', { exact: true }).fill('3');
+      await page.getByRole('button', { name: 'Intentional rip cut', exact: true }).click();
+      await page.getByRole('button', { name: 'Save contour evidence', exact: true }).click();
+      await run();
+      await page.getByText('The open path is a confirmed intentional rip cut.', { exact: true }).waitFor();
     }
     console.log('Checker browser flow passed at ' + width + ' px');
     await page.close();
