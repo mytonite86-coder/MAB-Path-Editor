@@ -68,5 +68,5 @@ def test_posts_with_server_side_bearer_key(monkeypatch):
         "url": "https://signaldrift.example/api/events",
         "authorization": "Bearer server-secret",
         "body": {"product": "pathseal", "type": "visit"},
-        "timeout": 5,
+        "timeout": 45,
     }

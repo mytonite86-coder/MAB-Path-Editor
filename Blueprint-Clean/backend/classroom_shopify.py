@@ -12,6 +12,8 @@ from fastapi import HTTPException, Request
 from auth import JWT_SECRET
 from fulfillment_router import build_fulfillment_route
 from classroom_licenses import validate_capacity
+from classroom_eligibility import claim_education_approval, issue_education_approval
+from classroom_refunds import record_verified_refund, reconcile_classroom_refunds
 from classroom_purchases import (
     DeliveryPending, PaidClassroomPurchase, ReviewRequired, fulfill_paid_classroom_purchase,
     purchase_key, record_purchase_review,
@@ -21,7 +23,9 @@ from shopify_delivery import normalize_shopify_customer_email
 
 VARIANTS = {
     "MAB_CLASSROOM_EDUCATION_VARIANT_ID": ("education", 2100),
-    "MAB_CLASSROOM_EXPANSION_VARIANT_ID": ("expansion", 2100),
+    "MAB_CLASSROOM_EXPANSION_VARIANT_ID": ("education-expansion", 2100),
+    "MAB_CLASSROOM_CORPORATE_VARIANT_ID": ("corporate", 2500),
+    "MAB_CLASSROOM_CORPORATE_EXPANSION_VARIANT_ID": ("corporate-expansion", 2500),
     "MAB_CLASSROOM_PROMOTION_VARIANT_ID": ("promotion", 1500),
 }
 
@@ -83,28 +87,49 @@ def parse_shopify_purchase(order, shop, settings):
         raise ReviewRequired("Classroom quantity or paid price differs from approved terms.")
 
     recipient = normalize_shopify_customer_email(order).lower()
-    expires_at = None
     expands = None
     source = f"shopify:{shop}"
-    if kind == "promotion":
-        if settings.get("MAB_CLASSROOM_PROMOTION_ENABLED") != "true":
-            raise ReviewRequired("Classroom promotion requires owner authorization.")
-        try:
-            expires_at = datetime.fromisoformat(settings.get("MAB_CLASSROOM_PROMOTION_EXPIRES_AT", ""))
-            if expires_at.tzinfo is None:
-                raise ValueError()
-            expires_at = expires_at.astimezone(timezone.utc)
-        except ValueError as exc:
-            raise ReviewRequired("Classroom promotion requires a timezone-aware expiry.") from exc
-    elif kind == "expansion":
-        attrs = [entry.get("value") for entry in order.get("note_attributes") or []
-                 if isinstance(entry, dict) and entry.get("name") == "mab_classroom_expansion"]
-        ref = attrs[0] if len(attrs) == 1 else None
-        match = re.fullmatch(r"([1-9][0-9]{0,24})\.[0-9a-f]{64}", ref or "") if isinstance(ref, str) else None
+    if kind == "promotion" and settings.get("MAB_CLASSROOM_PROMOTION_ENABLED") != "true":
+        raise ReviewRequired("Classroom promotion requires owner authorization.")
+    if kind.endswith("-expansion"):
+        ref = order_attribute(order, "mab_classroom_expansion")
+        match = re.fullmatch(r"([1-9][0-9]{0,24})\.[0-9a-f]{64}", ref or "")
         if match is None or not hmac.compare_digest(ref, expansion_reference(shop, match[1], recipient)):
             raise ReviewRequired("A verified classroom expansion reference is required.")
         expands = purchase_key(source, match[1])
-    return PaidClassroomPurchase(source, order_id, recipient, seats, cents, expires_at, expands)
+    purchase = PaidClassroomPurchase(
+        source, order_id, recipient, seats, cents, expands=expands,
+        tier=kind.removesuffix("-expansion"), line_id=order_number(item.get("id")),
+    )
+    return purchase, kind
+
+
+def order_attribute(order, name):
+    values = [item.get("value") for item in order.get("note_attributes") or []
+              if isinstance(item, dict) and item.get("name") == name]
+    return values[0] if len(values) == 1 and isinstance(values[0], str) else None
+
+
+def refund_evidence(payload, purchase):
+    """Require a completed, itemized refund with an unambiguous seat quantity."""
+    matches = [entry for entry in payload.get("refund_line_items") or []
+               if isinstance(entry, dict) and
+               str(entry.get("line_item_id") or (entry.get("line_item") or {}).get("id")) == purchase.get("line_id")]
+    if not matches:
+        raise ReviewRequired("Refund lacks the original classroom line item.")
+    quantity = 0
+    for line in matches:
+        qty = line.get("quantity")
+        if type(qty) is not int or qty < 1 or usd_cents(line.get("subtotal")) != qty * purchase["unit_cents"]:
+            raise ReviewRequired("Classroom refund is not a whole-seat refund.")
+        quantity += qty
+    transactions = [t for t in payload.get("transactions") or [] if isinstance(t, dict) and
+                    t.get("kind") == "refund" and t.get("status") == "success" and t.get("currency") == "USD"]
+    ids = [order_number(t.get("id")) for t in transactions]
+    if (not ids or len(ids) != len(set(ids)) or
+            sum(usd_cents(t.get("amount")) for t in transactions) < quantity * purchase["unit_cents"]):
+        raise ReviewRequired("Refund settlement or currency cannot be verified.")
+    return order_number(payload.get("id")), quantity, ids
 
 
 def register_classroom_shopify_routes(router, orders, licenses, verify_webhook, send_email):
@@ -116,13 +141,18 @@ def register_classroom_shopify_routes(router, orders, licenses, verify_webhook, 
     async def classroom_order_paid(request: Request):
         order, shop = await verify_webhook(request, "orders/paid")
         try:
-            purchase = parse_shopify_purchase(order, shop, os.environ)
-            if purchase is None:
+            parsed = parse_shopify_purchase(order, shop, os.environ)
+            if parsed is None:
                 return {"status": "ignored"}
-            if purchase.expires_at is not None and purchase.expires_at <= datetime.now(timezone.utc):
-                await record_purchase_review(orders, purchase.source, purchase.transaction, "promotion_expired")
-                return {"status": "review_required"}
-            return await fulfill_paid_classroom_purchase(orders, licenses, purchase, deliver)
+            purchase, kind = parsed
+            if kind in ("education", "education-expansion", "promotion"):
+                await claim_education_approval(
+                    orders, order_attribute(order, "mab_education_approval"),
+                    shop, purchase.recipient, kind, purchase.seats, purchase.transaction,
+                )
+            return await fulfill_paid_classroom_purchase(
+                orders, licenses, purchase, deliver, reconcile_classroom_refunds,
+            )
         except ValueError as exc:
             raise HTTPException(409, str(exc)) from exc
         except (DeliveryPending, RuntimeError) as exc:
@@ -143,15 +173,52 @@ def register_classroom_shopify_routes(router, orders, licenses, verify_webhook, 
 
     @router.post("/shopify/webhooks/classroom-refunds-create")
     async def classroom_refund_created(request: Request):
-        return await hold(request, "refunds/create", "refund", "order_id")
+        payload, shop = await verify_webhook(request, "refunds/create")
+        try:
+            order_id = order_number(payload.get("order_id"))
+        except ReviewRequired as exc:
+            raise HTTPException(400, str(exc)) from exc
+        source = f"shopify:{shop}"
+        await record_purchase_review(orders, source, order_id, "refund")
+        key = purchase_key(source, order_id)
+        row = await orders.find_one({"_id": key})
+        try:
+            purchase = row.get("purchase")
+            if not purchase:
+                return {"status": "review_required"}
+            refund_id, quantity, transactions = refund_evidence(payload, purchase)
+            await record_verified_refund(orders, key, refund_id, quantity, transactions)
+            applied = await reconcile_classroom_refunds(orders, licenses, key)
+            return {"status": "revoked" if applied else "held_before_fulfillment"}
+        except ReviewRequired:
+            return {"status": "review_required"}
+        except DeliveryPending as exc:
+            raise HTTPException(503, str(exc)) from exc
 
 
 if __name__ == "__main__":
     import argparse
 
-    parser = argparse.ArgumentParser(description="Generate an owner-authorized classroom expansion reference.")
-    parser.add_argument("shop")
-    parser.add_argument("initial_order")
-    parser.add_argument("purchaser_email")
+    parser = argparse.ArgumentParser(description="Authorize a private classroom purchase.")
+    actions = parser.add_subparsers(dest="action", required=True)
+    expand = actions.add_parser("expansion")
+    expand.add_argument("shop")
+    expand.add_argument("initial_order")
+    expand.add_argument("purchaser_email")
+    approve = actions.add_parser("approve-education")
+    approve.add_argument("shop")
+    approve.add_argument("purchaser_email")
+    approve.add_argument("tier", choices=("education", "education-expansion", "promotion"))
+    approve.add_argument("seats", type=int)
+    approve.add_argument("expires_at", help="Timezone-aware ISO expiry for the approval, not the license")
+    proof = approve.add_mutually_exclusive_group(required=True)
+    proof.add_argument("--school-email-verified", dest="method", action="store_const", const="school-email-verified")
+    proof.add_argument("--affiliation-verified", dest="method", action="store_const", const="affiliation-verified")
     args = parser.parse_args()
-    print(expansion_reference(args.shop, args.initial_order, args.purchaser_email))
+    if args.action == "expansion":
+        print(expansion_reference(args.shop, args.initial_order, args.purchaser_email))
+    else:
+        print(issue_education_approval(
+            args.shop, args.purchaser_email, args.tier, args.seats,
+            datetime.fromisoformat(args.expires_at), args.method,
+        ))

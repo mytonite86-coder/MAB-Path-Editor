@@ -31,6 +31,8 @@ class PaidClassroomPurchase:
     unit_cents: int
     expires_at: datetime | None = None
     expands: str | None = None
+    tier: str = "education"
+    line_id: str | None = None
 
 
 async def record_purchase_review(orders, source, transaction, reason):
@@ -43,7 +45,7 @@ async def record_purchase_review(orders, source, transaction, reason):
         await orders.update_one({"_id": key}, update)
 
 
-async def fulfill_paid_classroom_purchase(orders, licenses, purchase, deliver):
+async def fulfill_paid_classroom_purchase(orders, licenses, purchase, deliver, reconcile=None):
     validate_capacity(purchase.seats)
     key = purchase_key(purchase.source, purchase.transaction)
     snapshot = asdict(purchase)
@@ -91,6 +93,7 @@ async def fulfill_paid_classroom_purchase(orders, licenses, purchase, deliver):
             original = await orders.find_one({
                 "_id": purchase.expands, "purchase.recipient": purchase.recipient,
                 "purchase.expands": None, "purchase.expires_at": None,
+                "purchase.tier": {"$in": ["education", "promotion"]} if purchase.tier == "education" else purchase.tier,
                 "delivery_status": "delivered", "review_required": False,
             })
             if original is None:
@@ -102,8 +105,8 @@ async def fulfill_paid_classroom_purchase(orders, licenses, purchase, deliver):
             )
             capacity = purchase.seats
 
-        # A refund after provisioning is an owner decision. Hold email where
-        # still possible, and leave an issued entitlement intact.
+        if reconcile is not None:
+            await reconcile(orders, licenses, key)
         if not await orders.find_one({**owner, "review_required": False}, {"_id": 1}):
             raise ReviewRequired("Classroom purchase was held during fulfillment.")
         await deliver(purchase, code, capacity)
