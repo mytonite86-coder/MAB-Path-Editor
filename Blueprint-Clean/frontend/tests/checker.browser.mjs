@@ -85,6 +85,14 @@ try {
       assert.equal(await page.locator('[data-testid^="checker-warning-"]').count(), 0);
       await run();
       await passes.waitFor();
+      await page.getByRole('button', { name: 'Select source line 3', exact: true }).first().click();
+      await page.getByLabel('Source X', { exact: true }).fill('10');
+      await page.getByText('Apply Changes', { exact: true }).click();
+      await run();
+      await flag.waitFor();
+      const restoredExport = page.waitForEvent('download');
+      await page.getByText('Export', { exact: true }).click();
+      assert.equal((await restoredExport).suggestedFilename(), 'checker.nc');
     }
     console.log('Checker browser flow passed at ' + width + ' px');
     await page.close();
