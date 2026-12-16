@@ -72,6 +72,7 @@ async def test_numbered_seats_are_atomic_reusable_and_independent(setup):
     second = await challenge(api, code, 2)
     assert (await activate(api, code, second)).status_code == 200
     assert (await action(api, "release", winner)).status_code == 200
+    assert (await activate(api, code, winner)).status_code == 409
     replacement = await challenge(api, code, 1)
     assert (await activate(api, code, replacement)).status_code == 200
     assert (await action(api, "release", winner)).status_code == 200
@@ -80,7 +81,7 @@ async def test_numbered_seats_are_atomic_reusable_and_independent(setup):
     assert (await action(api, "validate", second)).status_code == 200
     record = await db.find_one({})
     assert set(record["seats"]) == {"1", "2"}
-    assert all(set(seat) == {"holder", "until"} for seat in record["seats"].values())
+    assert all(set(seat) == {"holder", "until", "epoch"} for seat in record["seats"].values())
     assert code not in repr(record)
 
 

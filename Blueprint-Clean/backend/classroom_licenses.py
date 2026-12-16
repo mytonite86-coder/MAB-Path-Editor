@@ -17,7 +17,7 @@ MAX_SEATS = 10_000
 LEASE = timedelta(seconds=120)
 CHALLENGE_AGE = 600
 CODE = re.compile(r"MABC-[0-9A-F]{32}")
-KEY = re.compile(r"([0-9a-f]{64})\.([1-9][0-9]{0,4})\.([0-9]{1,12})\.([0-9a-f]{64})\.([0-9a-f]{64})")
+KEY = re.compile(r"([0-9a-f]{64})\.([1-9][0-9]{0,4})\.([0-9]{1,12})\.([0-9]{1,16})\.([0-9a-f]{64})\.([0-9a-f]{64})")
 
 
 def now():
@@ -101,7 +101,7 @@ class SeatRequest(BaseModel):
 
 
 class SessionRequest(BaseModel):
-    key: str = Field(max_length=220)
+    key: str = Field(max_length=256)
 
 
 class ActivateRequest(SessionRequest):
@@ -116,9 +116,9 @@ def code_hash(code):
 
 def read_key(key):
     matched = KEY.fullmatch(key)
-    if matched is None or not hmac.compare_digest(sign(key.rsplit(".", 1)[0]), matched[5]):
+    if matched is None or not hmac.compare_digest(sign(key.rsplit(".", 1)[0]), matched[6]):
         raise HTTPException(401, "Invalid classroom session.")
-    return matched[1], int(matched[2]), int(matched[3])
+    return matched[1], int(matched[2]), int(matched[3]), int(matched[4])
 
 
 def session_result(license_doc, seat):
@@ -136,30 +136,36 @@ def register_classroom_routes(router, collection):
             raise HTTPException(401, "Classroom code or seat is unavailable.")
         license_doc = await collection.find_one(
             {"code_hash": code_hash(request.code), "capacity": {"$gte": request.seat}, **valid_license(now())},
-            {"_id": 1},
+            {"_id": 1, f"seats.{request.seat}.epoch": 1},
         )
         if not license_doc:
             raise HTTPException(401, "Classroom code or seat is unavailable.")
         issued = int(now().replace(tzinfo=timezone.utc).timestamp())
-        payload = f"{license_doc['_id']}.{request.seat}.{issued}.{secrets.token_hex(32)}"
+        epoch = license_doc.get("seats", {}).get(str(request.seat), {}).get("epoch", 0)
+        payload = f"{license_doc['_id']}.{request.seat}.{issued}.{epoch}.{secrets.token_hex(32)}"
         return {"key": f"{payload}.{sign(payload)}"}
 
     @router.post("/classroom/activate")
     async def classroom_activate(request: ActivateRequest):
-        license_id, seat, issued = read_key(request.key)
+        license_id, seat, issued, epoch = read_key(request.key)
         at = now()
         if int(at.replace(tzinfo=timezone.utc).timestamp()) - issued > CHALLENGE_AGE:
             raise HTTPException(401, "Classroom activation attempt expired. Start again.")
         path = f"seats.{seat}"
         holder = digest(request.key)
-        # One atomic write protects the numbered seat, including retries from
-        # a device whose first response was lost.
+        # A challenge binds to the seat's generation. The winner advances it
+        # so even a delayed activation retry cannot reclaim a signed-out seat.
+        generation = {f"{path}.epoch": epoch} if epoch else {f"{path}.epoch": {"$exists": False}}
         license_doc = await collection.find_one_and_update(
             {"_id": license_id, "code_hash": code_hash(request.code), "capacity": {"$gte": seat},
              "$and": [valid_license(at), {"$or": [
-                 {path: {"$exists": False}}, {f"{path}.until": {"$lte": at}}, {f"{path}.holder": holder},
+                 {f"{path}.holder": holder, f"{path}.until": {"$gt": at}},
+                 {**generation, "$or": [
+                     {f"{path}.holder": {"$exists": False}}, {f"{path}.until": {"$lte": at}},
+                 ]},
              ]}]},
-            {"$set": {path: {"holder": holder, "until": at + LEASE}}},
+            {"$set": {f"{path}.holder": holder},
+             "$max": {f"{path}.epoch": epoch + 1, f"{path}.until": at + LEASE}},
             projection={"capacity": 1, "expires_at": 1, path: 1}, return_document=ReturnDocument.AFTER,
         )
         if license_doc is None:
@@ -168,7 +174,7 @@ def register_classroom_routes(router, collection):
 
     @router.post("/classroom/validate")
     async def classroom_validate(request: SessionRequest):
-        license_id, seat, _ = read_key(request.key)
+        license_id, seat, _, _ = read_key(request.key)
         at = now()
         path = f"seats.{seat}"
         license_doc = await collection.find_one_and_update(
@@ -183,9 +189,9 @@ def register_classroom_routes(router, collection):
 
     @router.post("/classroom/release")
     async def classroom_release(request: SessionRequest):
-        license_id, seat, _ = read_key(request.key)
+        license_id, seat, _, _ = read_key(request.key)
         path = f"seats.{seat}"
         await collection.update_one(
-            {"_id": license_id, f"{path}.holder": digest(request.key)}, {"$unset": {path: ""}},
+            {"_id": license_id, f"{path}.holder": digest(request.key)}, {"$unset": {f"{path}.holder": "", f"{path}.until": ""}},
         )
         return {"released": True}
