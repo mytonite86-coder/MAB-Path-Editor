@@ -14,6 +14,7 @@ from fastapi import FastAPI
 from mongomock_motor import AsyncMongoMockClient
 from motor.motor_asyncio import AsyncIOMotorClient
 
+from classroom_eligibility import issue_education_approval
 from classroom_licenses import issue_classroom_license, register_classroom_routes
 from classroom_purchases import purchase_key
 from classroom_shopify import expansion_reference, register_classroom_shopify_routes
@@ -26,10 +27,16 @@ SECRET = b"classroom-fixture-webhook"
 
 
 def order(number=100, variant=91, size=3, price="21.00", **changes):
+    attrs = list(changes.pop("note_attributes", []))
+    tier = {91: "education", 92: "education-expansion", 93: "promotion"}.get(variant)
+    if tier and not any(a["name"] == "mab_education_approval" for a in attrs):
+        token = issue_education_approval(SHOP, BUYER, tier, size,
+            datetime.now(timezone.utc) + timedelta(days=1), "school-email-verified")
+        attrs.append({"name": "mab_education_approval", "value": token})
     return {
-        "id": number, "financial_status": "paid", "currency": "USD",
+        "note_attributes": attrs, "id": number, "financial_status": "paid", "currency": "USD",
         "email": BUYER, "total_price": str(float(price) * size),
-        "line_items": [{"variant_id": variant, "quantity": size, "price": price}],
+        "line_items": [{"id": number * 10, "variant_id": variant, "quantity": size, "price": price}],
         **changes,
     }
 
@@ -74,6 +81,8 @@ async def setup(monkeypatch):
         "MAB_CLASSROOM_EXPANSION_VARIANT_ID": "92",
         "MAB_CLASSROOM_PROMOTION_VARIANT_ID": "93",
         "MAB_CLASSROOM_PROMOTION_ENABLED": "false",
+        "MAB_CLASSROOM_CORPORATE_VARIANT_ID": "94",
+        "MAB_CLASSROOM_CORPORATE_EXPANSION_VARIANT_ID": "95",
     }.items():
         monkeypatch.setenv(key, value)
     sent = []
@@ -124,7 +133,7 @@ async def test_unpaid_unapproved_and_invalid_events_never_issue_access(setup):
 
 
 @pytest.mark.anyio
-async def test_review_hold_before_purchase_and_no_revocation_after_delivery(setup):
+async def test_cancellation_holds_and_ambiguous_refund_needs_review(setup):
     api, db, sent, _ = setup
     assert (await event(api, "orders-cancelled", "orders/cancelled", {"id": 100})).status_code == 200
     assert (await paid(api, order())).json()["status"] == "review_required"
@@ -172,17 +181,60 @@ async def test_mail_outage_retries_without_reissuing_or_disabling_lifetime_acces
 
 
 @pytest.mark.anyio
-async def test_authorized_promotion_and_operator_pilot_are_time_limited(setup, monkeypatch):
+async def test_authorized_promotion_is_lifetime_and_operator_pilot_is_time_limited(setup, monkeypatch):
     api, db, sent, _ = setup
     expiry = datetime.now(timezone.utc) + timedelta(days=1)
     monkeypatch.setenv("MAB_CLASSROOM_PROMOTION_ENABLED", "true")
-    monkeypatch.setenv("MAB_CLASSROOM_PROMOTION_EXPIRES_AT", expiry.isoformat())
     assert (await paid(api, order(104, variant=93, price="15.00"))).status_code == 200
-    assert sent[0][-1] == expiry
+    assert sent[0][-1] is None
     await activate(api, sent[0][2], 1)
     pilot = await issue_classroom_license(db.licenses, "approved-free-pilot", 2, pilot_expires_at=expiry)
     await activate(api, pilot, 2)
     assert len(sent) == 1
-    await db.licenses.update_many({}, {"$set": {"expires_at": datetime.now(timezone.utc) - timedelta(days=1)}})
+    await db.licenses.update_one({"expires_at": {"$ne": None}}, {"$set": {"expires_at": datetime.now(timezone.utc) - timedelta(days=1)}})
     assert (await api.post("/classroom/challenge", json={"code": pilot, "seat": 2})).status_code == 401
-    assert (await api.post("/classroom/challenge", json={"code": sent[0][2], "seat": 1})).status_code == 401
+    assert (await api.post("/classroom/challenge", json={"code": sent[0][2], "seat": 1})).status_code == 200
+
+
+def refund(number, receipt, seats, cents=2100):
+    amount = f"{seats * cents / 100:.2f}"
+    return {"id": receipt, "order_id": number,
+            "refund_line_items": [{"line_item_id": number * 10, "quantity": seats, "subtotal": amount}],
+            "transactions": [{"id": receipt * 10, "kind": "refund", "status": "success",
+                              "currency": "USD", "amount": amount}]}
+
+
+@pytest.mark.anyio
+async def test_exact_refunds_preserve_unrelated_capacity_and_revoke_sessions(setup):
+    api, db, sent, _ = setup
+    assert (await paid(api, order())).status_code == 200
+    code = sent[0][2]
+    reference = expansion_reference(SHOP, "100", BUYER)
+    extra = order(102, variant=92, size=2,
+                  note_attributes=[{"name": "mab_classroom_expansion", "value": reference}])
+    assert (await paid(api, extra)).json()["seat_capacity"] == 5
+    assert (await paid(api, order(105, variant=94, size=1, price="25.00"))).status_code == 200
+    corporate_key = await activate(api, sent[2][2], 1)
+    low = await activate(api, code, 1)
+    high = await activate(api, code, 5)
+    receipt = refund(102, 900, 2)
+    results = await asyncio.gather(*(event(api, "refunds-create", "refunds/create", receipt) for _ in range(6)))
+    assert all(r.json()["status"] == "revoked" for r in results), [r.text for r in results]
+    assert (await api.post("/classroom/validate", json={"key": high})).status_code == 401
+    assert (await api.post("/classroom/validate", json={"key": low})).json()["capacity"] == 3
+    assert (await event(api, "refunds-create", "refunds/create", refund(100, 901, 3))).json()["status"] == "revoked"
+    assert (await api.post("/classroom/validate", json={"key": low})).status_code == 401
+    assert (await api.post("/classroom/validate", json={"key": corporate_key})).status_code == 200
+
+
+@pytest.mark.anyio
+async def test_education_approval_cannot_be_reused_or_changed(setup):
+    api, db, sent, _ = setup
+    source = order()
+    token = source["note_attributes"][0]
+    assert (await paid(api, {**source, "note_attributes": []})).status_code == 409
+    assert (await paid(api, {**source, "email": "other@example.org"})).status_code == 409
+    assert (await paid(api, source)).status_code == 200
+    assert (await paid(api, order(110, note_attributes=[token]))).status_code == 409
+    assert (await paid(api, order(110, size=4, note_attributes=[token]))).status_code == 409
+    assert len(sent) == 1
