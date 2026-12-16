@@ -1,0 +1,94 @@
+import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
+
+const require = createRequire(import.meta.url);
+const { chromium } = require(process.env.PLAYWRIGHT_MODULE ?? 'playwright');
+const root = 'http://127.0.0.1:4173/MAB-Path-Editor/';
+const program = 'G21 G90\nG0 X0 Y0\nG1 X10\nY10\nX0\nY0\nG0 X14 Y0\nG1 X24\nY10\nX14\nY0\nM30\n';
+
+const browser = await chromium.launch({ headless: true });
+try {
+  for (const width of [1100, 390]) {
+    const page = await browser.newPage({ viewport: { width, height: 850 }, acceptDownloads: true });
+    await page.route('**/*', route => {
+      const url = new URL(route.request().url());
+      if (url.pathname === '/api/auth/me') {
+        const headers = {
+          'access-control-allow-origin': 'http://127.0.0.1:4173',
+          'access-control-allow-headers': 'authorization',
+          'access-control-allow-methods': 'GET, OPTIONS',
+        };
+        return route.request().method() === 'OPTIONS' ? route.fulfill({ status: 204, headers })
+          : route.fulfill({ headers, json: {
+            id: 'local', email: 'fixture@example.invalid', username: 'Fixture', is_premium: true,
+          } });
+      }
+      return url.hostname === '127.0.0.1' || url.protocol === 'blob:' ? route.continue() : route.abort();
+    });
+    await page.addInitScript(() => {
+      if (location.hostname !== '127.0.0.1') return;
+      sessionStorage.setItem('authToken', 'local-browser-fixture');
+      sessionStorage.setItem('user', JSON.stringify({ id: 'local', email: 'fixture@example.invalid',
+        username: 'Fixture', is_premium: true }));
+    });
+    await page.goto(root);
+    await page.getByText('Path Edit', { exact: true }).waitFor();
+    await page.getByText('Premium access confirmed. Copy and export are unlocked.', { exact: true }).waitFor();
+    const chooser = page.waitForEvent('filechooser');
+    await page.getByRole('button', { name: /Import CNC File/ }).click();
+    await (await chooser).setFiles({ name: 'checker.nc', mimeType: 'text/plain', buffer: Buffer.from(program) });
+    await page.getByRole('button', { name: 'Open educational checker' }).click();
+    const run = () => page.getByRole('button', { name: 'Run checks' }).click();
+    const flag = page.getByText('FLAG · Part spacing', { exact: true });
+    const passes = page.getByText('PASS · Part spacing', { exact: true });
+
+    await run();
+    await page.getByText('PASS · Path closure', { exact: true }).first().waitFor();
+    await page.getByText('UNVERIFIABLE · Part spacing', { exact: true }).waitFor();
+    await page.getByRole('button', { name: 'Millimeters' }).click();
+    await page.getByLabel('Plate thickness (mm)', { exact: true }).fill('5');
+    await page.getByRole('button', { name: 'Finished edges' }).click();
+    await run();
+    await flag.waitFor();
+    await page.locator('[data-testid^="checker-warning-"]').first().waitFor();
+    const overflowing = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1);
+    assert.equal(overflowing, false, 'horizontal overflow at width ' + width);
+
+    const exported = page.waitForEvent('download');
+    await page.getByText('Export', { exact: true }).click();
+    const stream = await (await exported).createReadStream();
+    const chunks = [];
+    for await (const chunk of stream) chunks.push(chunk);
+    assert.equal(Buffer.concat(chunks).toString(), program);
+
+    if (width === 1100) {
+      await page.getByRole('button', { name: 'Torch centerlines' }).click();
+      await page.getByRole('button', { name: 'Show process and contour inputs' }).click();
+      await page.getByLabel('Manual kerf override (mm)', { exact: true }).fill('0.5');
+      await page.getByLabel('First exterior start line', { exact: true }).fill('3');
+      await page.getByLabel('Second exterior start line', { exact: true }).fill('8');
+      await run();
+      await flag.waitFor();
+      await page.getByLabel('Manual kerf override (mm)', { exact: true }).fill('3');
+      await run();
+      await passes.waitFor();
+      await page.getByRole('button', { name: 'Inches', exact: true }).click();
+      await run();
+      await passes.waitFor();
+      await page.getByRole('button', { name: 'Finished edges' }).click();
+      await run();
+      await flag.waitFor();
+      await page.getByRole('button', { name: /Select source line 3(?:, checker warning)?$/ }).first().click();
+      await page.getByLabel('Source X', { exact: true }).fill('8');
+      await page.getByText('Apply Changes', { exact: true }).click();
+      await flag.waitFor({ state: 'detached' });
+      assert.equal(await page.locator('[data-testid^="checker-warning-"]').count(), 0);
+      await run();
+      await passes.waitFor();
+    }
+    console.log('Checker browser flow passed at ' + width + ' px');
+    await page.close();
+  }
+} finally {
+  await browser.close();
+}
