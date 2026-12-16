@@ -38,7 +38,7 @@ async function pickPart(session: NestSession): Promise<NestSession | null> {
   return importActivePart(session, importNestProgram(new Uint8Array(await response.arrayBuffer())), file.name || `Part ${session.nextId}`);
 }
 
-export default function NestingWorkspace({ canExport, onUpgrade }: { canExport: boolean; onUpgrade: () => void }) {
+export default function NestingWorkspace({ canExport, onUpgrade, authorizeClassroomExport }: { canExport: boolean; onUpgrade: () => void; authorizeClassroomExport?: () => Promise<boolean> }) {
   const [open, setOpen] = useState(false);
   const [width, setWidth] = useState('');
   const [length, setLength] = useState('');
@@ -83,8 +83,10 @@ export default function NestingWorkspace({ canExport, onUpgrade }: { canExport: 
   const warnings = nestWarnings(session);
   const exportBlocked = exportReadiness(session);
 
-  const exportNest = () => {
-    if (!canExport) { onUpgrade(); return; }
+  const exportNest = async () => {
+    if (!canExport && !authorizeClassroomExport) { onUpgrade(); return; }
+    if (!canExport && exportBlocked) { setMessage(exportBlocked); return; }
+    if (!canExport && !await authorizeClassroomExport?.()) return;
     if (Platform.OS !== 'web') { setMessage('Combined nesting export is enabled for the M.A.B. web application only.'); return; }
     try {
       const bytes = encodeTextDocument(exportCombinedNest(session));
