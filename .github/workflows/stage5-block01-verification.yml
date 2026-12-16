@@ -1,4 +1,4 @@
-name: Block 01 isolated verification
+name: M.A.B. isolated verification
 on:
   push:
     branches: [work/stage5-block01-verification]
@@ -19,6 +19,18 @@ jobs:
       - run: npm run test:gcode
       - run: node --test tests/checkoutReturn.test.ts tests/quarterTurnG91.test.ts tests/visualSemantics.test.ts
       - run: npx --no-install tsc --noEmit
+      - name: Build static web app for browser verification
+        env:
+          EXPO_NO_TELEMETRY: '1'
+        run: npm run build:web:production -- --output-dir "$RUNNER_TEMP/mab-site/MAB-Path-Editor"
+      - name: Test checker in Chromium at desktop and narrow widths
+        run: |
+          npm install --prefix "$RUNNER_TEMP/mab-browser" --no-save playwright@1.58.2
+          "$RUNNER_TEMP/mab-browser/node_modules/.bin/playwright" install --with-deps chromium
+          python3 -m http.server 4173 --bind 127.0.0.1 --directory "$RUNNER_TEMP/mab-site" &
+          trap 'kill $!' EXIT
+          curl --retry 10 --retry-connrefused -fsS http://127.0.0.1:4173/MAB-Path-Editor/ -o /dev/null
+          PLAYWRIGHT_MODULE="$RUNNER_TEMP/mab-browser/node_modules/playwright" node tests/checker.browser.mjs
   backend:
     runs-on: ubuntu-latest
     defaults:
