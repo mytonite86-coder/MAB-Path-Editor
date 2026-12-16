@@ -10,8 +10,11 @@ const browser = await chromium.launch({ headless: true });
 try {
   for (const width of [1100, 390]) {
     const page = await browser.newPage({ viewport: { width, height: 850 }, acceptDownloads: true });
-    await page.route('**/*', route => {
+    await page.route('**/*', async route => {
       const url = new URL(route.request().url());
+      if (url.origin === 'http://127.0.0.1:4173' && url.pathname === '/MAB-Path-Editor/path') {
+        return route.fulfill({ response: await route.fetch({ url: root + 'path.html' }) });
+      }
       if (url.pathname === '/api/auth/me') {
         const headers = {
           'access-control-allow-origin': 'http://127.0.0.1:4173',
@@ -31,7 +34,7 @@ try {
       sessionStorage.setItem('user', JSON.stringify({ id: 'local', email: 'fixture@example.invalid',
         username: 'Fixture', is_premium: true }));
     });
-    await page.goto(root);
+    await page.goto(root + 'path?checkout=cancel');
     await page.getByText('Path Edit', { exact: true }).waitFor();
     await page.getByText('Premium access confirmed. Copy and export are unlocked.', { exact: true }).waitFor();
     const chooser = page.waitForEvent('filechooser');
