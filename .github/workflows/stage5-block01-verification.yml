@@ -65,6 +65,7 @@ jobs:
         env:
           EXPO_PUBLIC_BACKEND_URL: ''
           ALLOW_DESTRUCTIVE_INTEGRATION_TESTS: '0'
+          STRIPE_TEST_API_KEY: ''
         run: |
           python - <<'PY'
           import ipaddress, socket, pytest
