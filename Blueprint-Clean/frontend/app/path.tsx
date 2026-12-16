@@ -16,6 +16,8 @@ import * as DocumentPicker from 'expo-document-picker';
 import * as FileSystem from 'expo-file-system/legacy';
 import * as Sharing from 'expo-sharing';
 import * as Clipboard from 'expo-clipboard';
+import { useClassroom } from '../context/ClassroomContext';
+import ClassroomSignIn from '../components/ClassroomSignIn';
 import { useAuth } from '../context/AuthContext';
 import { useRouter } from 'expo-router';
 import {
@@ -59,6 +61,11 @@ export default function Path() {
 const previewScrollRef = useRef<ScrollView>(null);
 const isSyncingScroll = useRef(false);
  const { user, isGuest, isPro, checkoutMessage } = useAuth();
+  const classroom = useClassroom();
+  const commercialExport = !isGuest && !!user && isPro;
+  const canEdit = (!isGuest && !!user) || classroom.phase === 'active';
+  const authorizeExport = classroom.seat ? classroom.authorizeExport : undefined;
+
   const router = useRouter();
  const [selectedLine, setSelectedLine] = useState<number | null>(null);
 const [fileContent, setFileContent] = useState<string[]>([]);
@@ -211,9 +218,16 @@ return (
       <Ionicons name="help-circle-outline" size={27} color="#0A84FF" />
     </View>
 
+    {classroom.seat ? <View style={styles.panel}>
+      <Text style={styles.panelText}>Classroom seat {classroom.seat.seat} of {classroom.seat.capacity}</Text>
+      <TouchableOpacity accessibilityRole="button" style={styles.secondaryButton} onPress={() => void classroom.release()}>
+        <Text style={styles.primaryText}>{classroom.phase === 'releasing' ? 'Retry classroom sign-out' : 'Sign out of classroom seat'}</Text>
+      </TouchableOpacity>
+    </View> : !user && <ClassroomSignIn onActivated={() => {}} />}
+    {!!classroom.notice && <Text accessibilityRole="alert" style={styles.panelText}>{classroom.notice}</Text>}
     <View style={[styles.primaryActions, isCompact && styles.primaryActionsCompact]}>
       <View style={styles.primaryActionSlot}>
-        <NestingWorkspace canExport={!isGuest && !!user && isPro} onUpgrade={() => router.push('/upgrade')} />
+        <NestingWorkspace canExport={commercialExport} authorizeClassroomExport={authorizeExport} onUpgrade={() => router.push('/upgrade')} />
       </View>
       <TouchableOpacity
       accessibilityRole="button"
@@ -715,7 +729,7 @@ return (
 <TouchableOpacity
   style={styles.toolButton}
   onPress={() => {
-    if (isGuest || !user) {
+    if (!canEdit) {
   Alert.alert(
     'Account required',
     'Please create an account to use production editing features.'
@@ -730,7 +744,7 @@ return (
   <Text style={styles.toolButtonText}>Add Line</Text>
 </TouchableOpacity>
 {insertionAfter !== null && <InsertMotionDialog document={currentDocument()} after={insertionAfter} onCancel={() => setInsertionAfter(null)} onApply={next => {
-  if (isGuest || !user) { setInsertionAfter(null); return; }
+  if (!canEdit) { setInsertionAfter(null); return; }
   setHistory([...history, currentDocument()]);
   setFileContent(next.lines); setLineEndings(next.endings); setHasUtf8Bom(next.hasUtf8Bom);
   // Keep selection on the original line so both Apply and Undo retain the same source scope.
@@ -739,9 +753,9 @@ return (
 <TouchableOpacity
   style={styles.toolButton}
   onPress={async () => {
-if (isGuest || !user || !isPro) {
-  router.push('/upgrade');
-  return;
+if (!commercialExport) {
+  if (!authorizeExport) { router.push('/upgrade'); return; }
+  if (!await authorizeExport()) return;
 }
 
   await Clipboard.setStringAsync(serializeTextDocument(currentDocument()));
@@ -753,7 +767,10 @@ if (isGuest || !user || !isPro) {
 <TouchableOpacity
   style={styles.toolButton}
   onPress={async () => {
-    if (isGuest || !user || !isPro) { router.push('/upgrade'); return; }
+    if (!commercialExport) {
+      if (!authorizeExport) { router.push('/upgrade'); return; }
+      if (!await authorizeExport()) return;
+    }
     try {
       const sourceDocument = currentDocument();
       const content = serializeTextDocument(sourceDocument);

@@ -31,8 +31,16 @@ jobs:
           trap 'kill $!' EXIT
           curl --retry 10 --retry-connrefused -fsS http://127.0.0.1:4173/MAB-Path-Editor/ -o /dev/null
           PLAYWRIGHT_MODULE="$RUNNER_TEMP/mab-browser/node_modules/playwright" node tests/checker.browser.mjs
+          PLAYWRIGHT_MODULE="$RUNNER_TEMP/mab-browser/node_modules/playwright" node tests/classroom.browser.mjs
   backend:
     runs-on: ubuntu-latest
+    services:
+      mongo:
+        image: mongo:7
+        ports: ['27017:27017']
+        options: >-
+          --health-cmd "mongosh --quiet --eval 'db.adminCommand({ping:1})'"
+          --health-interval 5s --health-timeout 5s --health-retries 12
     defaults:
       run:
         working-directory: Blueprint-Clean/backend
@@ -40,6 +48,7 @@ jobs:
       JWT_SECRET: isolated-test-jwt-key
       MONGO_URL: mongodb://127.0.0.1:27017
       DB_NAME: mab_isolated_test
+      MAB_TEST_CLASSROOM_MONGO: mongodb://127.0.0.1:27017
     steps:
       - uses: actions/checkout@v4
         with:
@@ -56,4 +65,4 @@ jobs:
       - run: >-
           python -m pytest -q tests/test_svg_shopify_lifetime.py tests/test_activation_codes.py
           tests/test_svg_lifetime.py tests/test_shared_svg_release.py
-          tests/test_svg_commercial_integration.py tests/test_password_reset.py
+          tests/test_svg_commercial_integration.py tests/test_password_reset.py tests/test_classroom_licenses.py

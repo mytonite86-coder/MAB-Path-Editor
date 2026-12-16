@@ -42,6 +42,7 @@ from checkout_attribution import (
     normalize_checkout_attribution,
 )
 from subscription_policy import has_any_entitlement, subscription_access_action
+from classroom_licenses import register_classroom_routes
 from activation_codes import (
     SHOPIFY_MAB_PRODUCT_ID,
     SHOPIFY_MAB_VARIANT_ID,
@@ -2239,6 +2240,7 @@ async def readiness_check():
 
 # Include the router in the main app
 register_password_reset_routes(api_router, lambda: (users_collection, password_reset_limits))
+register_classroom_routes(api_router, db.classroom_licenses)
 app.include_router(api_router)
 
 app.add_middleware(
@@ -2259,6 +2261,11 @@ async def initialize_license_indexes():
     await ensure_activation_indexes(activation_codes_collection)
     await ensure_shopify_order_state_indexes(shopify_order_states_collection)
     await ensure_fulfillment_indexes(shopify_fulfillments_collection)
+
+
+@app.on_event("startup")
+async def initialize_classroom_indexes():
+    await db.classroom_licenses.create_index("code_hash", unique=True)
 
 
 @app.on_event("startup")
