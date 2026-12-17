@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
-import { Modal, ScrollView, View, Text, TextInput, TouchableOpacity, StyleSheet } from 'react-native';
+import { Text as NativeText, Modal, ScrollView, View, TouchableOpacity, StyleSheet } from 'react-native';
+import { Text, TextInput, useLanguage } from '../context/LanguageContext';
 import Svg, { Polyline, Line, Circle } from 'react-native-svg';
 import { inspectInsertion, planInsertion } from '../utils/insertionPlan';
 import { interpretToolpath, type TextDocument } from '../utils/gcodeDocument';
@@ -12,6 +13,7 @@ const message = (error: unknown) => error instanceof Error ? error.message : 'In
 export default function InsertMotionDialog({ document, after, onCancel, onApply }: {
   document: TextDocument; after: number; onCancel: () => void; onApply: (next: TextDocument) => void;
 }) {
+  const { t } = useLanguage();
   const [kind, setKind] = useState<InsertionKind>('line');
   const [fields, setFields] = useState({ endX: '', endY: '', centerX: '', centerY: '' });
   const [error, setError] = useState('');
@@ -42,10 +44,10 @@ export default function InsertMotionDialog({ document, after, onCancel, onApply 
   return <Modal visible transparent animationType="fade" onRequestClose={onCancel}>
     <View style={s.overlay}><ScrollView style={s.card} contentContainerStyle={{ padding: 20 }} keyboardShouldPersistTaps="handled">
       <Text accessibilityRole="header" style={s.title}>Add movement</Text>
-      <Text style={s.text}>Insert after source line {after + 1}. Cancel leaves the program unchanged.</Text>
+      <Text style={s.text}>{t('Insert after source line {0}. Cancel leaves the program unchanged.', after + 1)}</Text>
       {inspection && <Text style={s.text}>Start X {inspection.context.start.x}, Y {inspection.context.start.y}; {inspection.context.units}; {inspection.context.distance} endpoints; {inspection.context.arcCenter} arc centers; XY plane; G54 work coordinates; feed {inspection.feed} {inspection.context.units}/min; M5 declared.</Text>}
       {gate !== '' && <Text accessibilityRole="alert" style={s.warning}>{gate}</Text>}
-      {choices.map(([value, label]) => <TouchableOpacity key={value} accessibilityRole="radio" accessibilityState={{ checked: kind === value }} style={s.button} onPress={() => { setKind(value); setReview(null); setError(''); }}><Text style={s.text}>{kind === value ? '● ' : '○ '}{label}</Text></TouchableOpacity>)}
+      {choices.map(([value, label]) => <TouchableOpacity key={value} accessibilityRole="radio" accessibilityState={{ checked: kind === value }} style={s.button} onPress={() => { setKind(value); setReview(null); setError(''); }}><Text style={s.text}>{kind === value ? '● ' : '○ '}{t(label)}</Text></TouchableOpacity>)}
       {lead ? <Text accessibilityRole="alert" style={s.warning}>Unsupported until a verified controller profile is available.</Text> : <>
         <Text style={s.text}>Enter endpoint{arc ? ' and center' : ''} as absolute coordinates in the displayed work frame. The generated words use the program’s declared modes. Feed is inherited; process remains off.</Text>
         {(['endX', 'endY', ...(arc ? ['centerX', 'centerY'] : [])] as (keyof typeof fields)[]).map(key => <View key={key}>
@@ -55,7 +57,7 @@ export default function InsertMotionDialog({ document, after, onCancel, onApply 
       </>}
       {error !== '' && <Text accessibilityRole="alert" style={s.warning}>{error}</Text>}
       {currentReview && review && <>
-        <Text style={s.text}>{review.plan.generated}</Text>
+        <NativeText style={s.text}>{review.plan.generated}</NativeText>
         <Text style={s.text}>Start X {review.plan.context.start.x} Y {review.plan.context.start.y}; end X {fields.endX} Y {fields.endY}. Start is the selected boundary; edit the preceding endpoint to change it.</Text>
         <Text style={s.text}>Blue: candidate. Dot: start. Orange dashed: changed connecting rapid. +X right, +Y up.</Text>
         <Svg width={280} height={180} accessibilityLabel="Candidate movement preview">

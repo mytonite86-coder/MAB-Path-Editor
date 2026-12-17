@@ -1,5 +1,6 @@
 import React, { useEffect } from 'react';
-import { View, Text, StyleSheet, ActivityIndicator } from 'react-native';
+import { View, StyleSheet, ActivityIndicator } from 'react-native';
+import { Text } from '../context/LanguageContext';
 import { useRouter } from 'expo-router';
 import { useAuth } from '../context/AuthContext';
 

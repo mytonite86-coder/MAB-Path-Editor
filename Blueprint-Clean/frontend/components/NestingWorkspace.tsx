@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
-import { Platform, StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
+import { Platform, StyleSheet, TouchableOpacity, View } from 'react-native';
+import { Text, TextInput, useLanguage } from '../context/LanguageContext';
 import * as DocumentPicker from 'expo-document-picker';
 import { Ionicons } from '@expo/vector-icons';
 
@@ -39,6 +40,7 @@ async function pickPart(session: NestSession): Promise<NestSession | null> {
 }
 
 export default function NestingWorkspace({ authorizeExport }: { authorizeExport: () => Promise<boolean> }) {
+  const { t } = useLanguage();
   const [open, setOpen] = useState(false);
   const [width, setWidth] = useState('');
   const [length, setLength] = useState('');
@@ -109,8 +111,8 @@ export default function NestingWorkspace({ authorizeExport }: { authorizeExport:
   };
 
   return <View style={styles.panel}>
-    <Text style={styles.heading}>Nest · {session.plate.width} × {session.plate.length}</Text>
-    <Text style={styles.copy}>Start: {corners.find(item => item.value === session.plate.corner)?.label}. Gray parts are anchored; cyan is the only movable part.</Text>
+    <Text style={styles.heading}>{t('Nest · {0} × {1}', session.plate.width, session.plate.length)}</Text>
+    <Text style={styles.copy}>{t('Start: {0}. Gray parts are anchored; cyan is the only movable part.', t(corners.find(item => item.value === session.plate.corner)?.label ?? ''))}</Text>
     <View
       accessibilityLabel="Nest placement preview"
       onLayout={event => setPreviewWidth(event.nativeEvent.layout.width)}
