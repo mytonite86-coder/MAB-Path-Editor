@@ -16,7 +16,10 @@ import * as DocumentPicker from 'expo-document-picker';
 import * as FileSystem from 'expo-file-system/legacy';
 import * as Sharing from 'expo-sharing';
 import * as Clipboard from 'expo-clipboard';
+import { useClassroom } from '../context/ClassroomContext';
+import ClassroomSignIn from '../components/ClassroomSignIn';
 import { useAuth } from '../context/AuthContext';
+import { API_URL } from '../config/api';
 import { useRouter } from 'expo-router';
 import {
   importControllerDocument,
@@ -34,6 +37,9 @@ import { fitPreview, selectedMoveMeasurements } from '../utils/previewGeometry';
 import InsertMotionDialog from '../components/InsertMotionDialog';
 import ProgramSettings from '../components/ProgramSettings';
 import NestingWorkspace from '../components/NestingWorkspace';
+import EducationalChecker from '../components/EducationalChecker';
+import type { EducationalResult } from '../utils/educationalChecks';
+import { warningLines } from '../utils/checkerPresentation';
 import { reviewMeasurementEdit } from '../utils/measurementEdit';
 import { messerProgrammedNestProfile } from '../utils/messerProgrammedNest';
 import { rotateG91PartVectors, type QuarterTurn } from '../utils/quarterTurnG91';
@@ -51,12 +57,56 @@ export default function Path() {
   const { width: viewportWidth } = useWindowDimensions();
   const isCompact = viewportWidth < 560;
   const codeScrollRef = useRef<ScrollView>(null);
+  const pageScrollRef = useRef<ScrollView>(null);
+  const previewTop = useRef(0);
 const previewScrollRef = useRef<ScrollView>(null);
 const isSyncingScroll = useRef(false);
- const { user, isGuest, isPro, checkoutMessage } = useAuth();
+ const { user, token, isGuest, checkoutMessage } = useAuth();
+  const classroom = useClassroom();
+  const canEdit = (!isGuest && !!user) || classroom.phase === 'active';
+  const exportIdentity = useRef<string | null>(null);
+  exportIdentity.current = !isGuest && user ? token : null;
+  useEffect(() => () => { exportIdentity.current = null; }, []);
+  const authorizeExport = async () => {
+    const identity = exportIdentity.current;
+    if (identity) {
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 8000);
+      try {
+        const response = await fetch(API_URL + '/api/auth/me', {
+          headers: { Authorization: 'Bearer ' + identity },
+          cache: 'no-store',
+          signal: controller.signal,
+        });
+        const currentUser = response.ok ? await response.json() : null;
+        if (exportIdentity.current !== identity) return false;
+        if (currentUser?.id === user?.id && currentUser?.is_premium === true) return true;
+        if (!classroom.seat && response.status >= 500) {
+          setEditError('Connect to M.A.B. to verify export access.');
+          return false;
+        }
+      } catch {
+        if (!classroom.seat) {
+          setEditError('Connect to M.A.B. to verify export access.');
+          return false;
+        }
+      } finally {
+        clearTimeout(timeout);
+      }
+      if (exportIdentity.current !== identity) return false;
+    }
+    if (classroom.seat) return classroom.authorizeExport();
+    router.push('/upgrade');
+    return false;
+  };
+
   const router = useRouter();
  const [selectedLine, setSelectedLine] = useState<number | null>(null);
 const [fileContent, setFileContent] = useState<string[]>([]);
+const [checkerRun, setCheckerRun] = useState<{ source: readonly string[]; findings: EducationalResult[] }>();
+const checkerFindings = checkerRun?.source === fileContent ? checkerRun.findings : undefined;
+const flaggedLines = React.useMemo(() => warningLines(checkerFindings ?? []), [checkerFindings]);
+useEffect(() => { setCheckerRun(undefined); }, [fileContent]);
 const [lineEndings, setLineEndings] = useState<string[]>([]);
 const [hasUtf8Bom, setHasUtf8Bom] = useState(false);
 const [sourceKind, setSourceKind] = useState<TextDocument['sourceKind']>('controller-text');
@@ -185,6 +235,7 @@ if (selectedLine !== null) {
 return (
    
   <ScrollView
+  ref={pageScrollRef}
   scrollEnabled={!scrollLocked}
   style={styles.container}
   contentContainerStyle={[styles.content, isCompact && styles.contentCompact]}
@@ -201,9 +252,16 @@ return (
       <Ionicons name="help-circle-outline" size={27} color="#0A84FF" />
     </View>
 
+    {classroom.seat ? <View style={styles.panel}>
+      <Text style={styles.panelText}>Classroom seat {classroom.seat.seat} of {classroom.seat.capacity}</Text>
+      <TouchableOpacity accessibilityRole="button" style={styles.secondaryButton} onPress={() => void classroom.release()}>
+        <Text style={styles.primaryText}>{classroom.phase === 'releasing' ? 'Retry classroom sign-out' : 'Sign out of classroom seat'}</Text>
+      </TouchableOpacity>
+    </View> : !user && <ClassroomSignIn onActivated={() => {}} />}
+    {!!classroom.notice && <Text accessibilityRole="alert" style={styles.panelText}>{classroom.notice}</Text>}
     <View style={[styles.primaryActions, isCompact && styles.primaryActionsCompact]}>
       <View style={styles.primaryActionSlot}>
-        <NestingWorkspace canExport={!isGuest && !!user && isPro} onUpgrade={() => router.push('/upgrade')} />
+        <NestingWorkspace authorizeExport={authorizeExport} />
       </View>
       <TouchableOpacity
       accessibilityRole="button"
@@ -256,6 +314,16 @@ return (
   DXF preview resolved {resolvedBlocks.length ? resolvedBlocks.join(', ') : 'top-level geometry'}. Preview-only: DXF geometry editing is not enabled.
   {Object.keys(unsupportedEntities).length ? ` Unsupported and not rendered: ${Object.entries(unsupportedEntities).map(([type, count]) => `${count} ${type}`).join(', ')}.` : ''}
 </Text>}
+{!!fileContent.length && sourceKind !== 'dxf' && <EducationalChecker
+  lines={fileContent}
+  findings={checkerFindings}
+  onFindings={findings => setCheckerRun(findings ? { source: fileContent, findings } : undefined)}
+  onSelectLine={line => {
+    setEditorMode('line');
+    selectSourceLine(line);
+    pageScrollRef.current?.scrollTo({ y: previewTop.current, animated: true });
+  }}
+/>}
 <TouchableOpacity
   style={[
     styles.scrollControl,
@@ -270,7 +338,7 @@ return (
 
 
   
-<View style={[styles.panel, styles.previewPanel]}>
+<View onLayout={event => { previewTop.current = event.nativeEvent.layout.y; }} style={[styles.panel, styles.previewPanel]}>
   <View style={styles.previewHeader}>
     <View style={styles.sectionHeading}>
       <Ionicons name="eye-outline" size={24} color="#0A84FF" />
@@ -436,6 +504,7 @@ return (
 
   const isPartSelected = editorMode === 'part' && point.programPartId === selectedPartId;
   const isSelected = editorMode === 'line' ? point.line === selectedLine : isPartSelected;
+  const isFlagged = point.line !== undefined && flaggedLines.has(point.line);
   const color = point.mode ? movementColor[point.mode] : '#35D0E5';
 
   return (
@@ -444,7 +513,7 @@ return (
       accessibilityRole="button"
       accessibilityLabel={point.line === undefined
         ? 'Toolpath movement'
-        : `Select source line ${point.line + 1}`}
+        : `Select source line ${point.line + 1}${isFlagged ? ', checker warning' : ''}`}
       activeOpacity={0.7}
       disabled={editorMode === 'line' ? point.line === undefined : point.programPartId === undefined}
       onPress={() => selectPreviewPoint(point)}
@@ -458,7 +527,9 @@ return (
         transformOrigin: 'left center',
       }}
     >
-      <View pointerEvents="none" style={{ position: 'absolute', left: 0, top: 7, width: length, borderTopColor: isSelected ? '#FFD60A' : color, borderTopWidth: isSelected ? 5 : 2, borderStyle: point.mode === 'G00' || point.geometry === 'arc-cw' ? 'dashed' : point.geometry === 'arc-ccw' ? 'dotted' : 'solid' }} />
+      {isFlagged && <View testID={`checker-warning-${(point.line ?? 0) + 1}`} pointerEvents="none"
+        style={{ position: 'absolute', left: 0, top: 4, width: length, height: 8, backgroundColor: '#FFABAF', borderRadius: 3 }} />}
+      <View pointerEvents="none" style={{ position: 'absolute', left: 0, top: 7, width: length, borderTopColor: isSelected ? '#FFD60A' : isFlagged ? '#851E36' : color, borderTopWidth: isSelected ? 5 : 2, borderStyle: point.mode === 'G00' || point.geometry === 'arc-cw' ? 'dashed' : point.geometry === 'arc-ccw' ? 'dotted' : 'solid' }} />
     </TouchableOpacity>
     {point.pierce && (
       <TouchableOpacity
@@ -546,6 +617,7 @@ return (
           style={[
             styles.codeLine,
             line.includes('G') && styles.codeMotionLine,
+            flaggedLines.has(i) && { color: '#FFB8BC', fontWeight: '700' },
             selectedLine === i && styles.codeLineSelected,
           ]}
         >
@@ -691,7 +763,7 @@ return (
 <TouchableOpacity
   style={styles.toolButton}
   onPress={() => {
-    if (isGuest || !user) {
+    if (!canEdit) {
   Alert.alert(
     'Account required',
     'Please create an account to use production editing features.'
@@ -706,7 +778,7 @@ return (
   <Text style={styles.toolButtonText}>Add Line</Text>
 </TouchableOpacity>
 {insertionAfter !== null && <InsertMotionDialog document={currentDocument()} after={insertionAfter} onCancel={() => setInsertionAfter(null)} onApply={next => {
-  if (isGuest || !user) { setInsertionAfter(null); return; }
+  if (!canEdit) { setInsertionAfter(null); return; }
   setHistory([...history, currentDocument()]);
   setFileContent(next.lines); setLineEndings(next.endings); setHasUtf8Bom(next.hasUtf8Bom);
   // Keep selection on the original line so both Apply and Undo retain the same source scope.
@@ -715,10 +787,7 @@ return (
 <TouchableOpacity
   style={styles.toolButton}
   onPress={async () => {
-if (isGuest || !user || !isPro) {
-  router.push('/upgrade');
-  return;
-}
+if (!await authorizeExport()) return;
 
   await Clipboard.setStringAsync(serializeTextDocument(currentDocument()));
 }}
@@ -729,7 +798,7 @@ if (isGuest || !user || !isPro) {
 <TouchableOpacity
   style={styles.toolButton}
   onPress={async () => {
-    if (isGuest || !user || !isPro) { router.push('/upgrade'); return; }
+    if (!await authorizeExport()) return;
     try {
       const sourceDocument = currentDocument();
       const content = serializeTextDocument(sourceDocument);
