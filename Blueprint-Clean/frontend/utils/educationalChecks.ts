@@ -118,7 +118,7 @@ export function checkEducationalRules(lines: readonly string[], options: Educati
   const incomplete = report.issues.some(issue => issue.scope === 'program');
   const thickness = length(options.thickness);
   const finished = options.boundaryReference === 'finished';
-  const boundedDialect = report.dialect === 'messer' && identifyInspectionDialect(lines) === 'messer' && !incomplete;
+  const boundedDialect = (report.dialect === 'messer' || report.dialect === 'phoenix') && identifyInspectionDialect(lines) === report.dialect && !incomplete;
 
   // Block 01 owns movement interpretation and contour topology. When a boundary
   // span is confirmed, derive closed geometry from that span instead of the full
@@ -132,9 +132,14 @@ export function checkEducationalRules(lines: readonly string[], options: Educati
     const begin = moveCursor;
     while (moveCursor < cuttingMoves.length && cuttingMoves[moveCursor].sourceLine <= end) moveCursor += 1;
     const run = cuttingMoves.slice(begin, moveCursor);
-    const inferredBoundary = boundedDialect &&
-      options.geometry?.contourIntent?.[contour.id] !== 'rip'
-      ? uniqueClosedSpan(run, contour.roundoffMm) : undefined;
+    const canInfer = boundedDialect && options.geometry?.contourIntent?.[contour.id] !== 'rip';
+    const exactBoundary = canInfer ? uniqueClosedSpan(run, contour.roundoffMm) : undefined;
+    const roundedAllowance = report.dialect === 'phoenix' && run.length &&
+      run.every(move => move.roundingBoundMm !== undefined && move.roundingBoundMm === run[0].roundingBoundMm)
+      ? run[0].roundingBoundMm ?? 0 : 0;
+    const roundedBoundary = canInfer && !exactBoundary && roundedAllowance > 0
+      ? uniqueClosedSpan(run, contour.roundoffMm + roundedAllowance) : undefined;
+    const inferredBoundary = exactBoundary ?? roundedBoundary;
     const evidence = inferredBoundary && !suppliedEvidence?.boundary
       ? { ...suppliedEvidence, boundary: inferredBoundary } : suppliedEvidence;
     const first = evidence?.boundary ? run.findIndex(move => move.sourceLine === evidence.boundary?.[0]) : 0;
@@ -143,6 +148,7 @@ export function checkEducationalRules(lines: readonly string[], options: Educati
     const path: CutPath = {
       moves: invalid ? run : run.slice(first, last + 1),
       intent: options.geometry?.contourIntent?.[contour.id] ?? (evidence?.boundary ? 'closed' : undefined),
+      closureAllowanceMm: roundedBoundary && !suppliedEvidence?.boundary ? roundedAllowance : 0,
     };
     return { evidence, path, run, first, last, invalid, inferred: !!inferredBoundary && !suppliedEvidence?.boundary, runRoundoff: contour.roundoffMm };
   });
@@ -215,7 +221,8 @@ export function checkEducationalRules(lines: readonly string[], options: Educati
       suggestedCorrection: continuity === 'PASS' ? 'No change needed.'
         : 'Confirm the programmed contour span and join the intended moves.',
     });
-    const closure = invalid || (contour.closure === 'closed' && path.intent === 'rip') ? 'UNVERIFIABLE'
+    const roundedClosure = contour.closure === 'closed' && contour.endpointGapMm > contour.roundoffMm;
+    const closure = invalid || roundedClosure || (contour.closure === 'closed' && path.intent === 'rip') ? 'UNVERIFIABLE'
       : contour.closure === 'closed' || contour.closure === 'intentional-rip' ? 'PASS'
         : path.intent === 'closed' ? 'FLAG' : 'UNVERIFIABLE';
     add(where, {
@@ -225,6 +232,7 @@ export function checkEducationalRules(lines: readonly string[], options: Educati
         ? contour.closure === 'intentional-rip' ? 'The open path is a confirmed intentional rip cut.'
           : 'The contour endpoints meet within numerical precision.'
         : closure === 'FLAG' ? 'The intended closed contour is incomplete or discontinuous.'
+          : roundedClosure ? 'The endpoints differ within the observed file-rounding bound; exact closure is unverified.'
           : 'The selected boundary or open-path intent is unconfirmed.',
       suggestedCorrection: closure === 'PASS' ? 'No change needed.'
         : 'Confirm the intended boundary and either close the contour or identify an intentional open cut.',

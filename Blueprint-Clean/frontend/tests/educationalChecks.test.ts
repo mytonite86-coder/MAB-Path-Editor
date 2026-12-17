@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { readFileSync } from 'node:fs';
-import { readHprSetup } from '../utils/checkerPresentation.ts';
+import { readHprSetup, readPhoenixSetup } from '../utils/checkerPresentation.ts';
 import { checkEducationalRules, type EducationalOptions, type EducationalResult } from '../utils/educationalChecks.ts';
 import { compare, mm } from '../utils/educationalMeasurements.ts';
 
@@ -193,4 +193,27 @@ test('Hypertherm conventional hole feed compares actual modal F with verified ch
   assert.equal(get(check('F60', undefined), 'small-hole-feed').status, 'UNVERIFIABLE');
   assert.equal(get(check('F60', 100, 3, ''), 'small-hole-feed').status, 'UNVERIFIABLE');
   assert.equal(check('F60', 100, 13).some(result => result.rule === 'small-hole-feed'), false);
+});
+
+
+test('Phoenix reads documented process declarations and kerf without applying commented settings', () => {
+  const lines = ['M19', 'G20', 'G91', 'M36 T1', 'M37 T1',
+    '(G59 V507 F44', 'G59 V504 F400)', 'G59 V507 F38', 'G59 V504 F400',
+    'G59 V601 F0.9', 'G43 X0.148', 'G41', 'M07', 'F85',
+    'G01 X1', 'Y1', 'X-1', 'Y-1', 'M08', 'G40', 'M02'];
+  const setup = readPhoenixSetup(lines);
+  assert.deepEqual(setup?.thickness, { value: 1, unit: 'in' });
+  assert.equal(setup?.declarations.length, 3);
+  assert.deepEqual(setup?.kerfs, [{ line: 11, value: 0.148, unit: 'in' }]);
+  assert.deepEqual(setup?.feeds, [{ line: 14, value: 85, unit: 'in' }]);
+  assert.equal(readPhoenixSetup(lines.map(line => line === 'G59 V507 F38' ? 'G59 V507 F999' : line))?.thickness, undefined);
+});
+
+test('bounded rounded closure stays advisory rather than incorrectly passing exact closure', () => {
+  const lines = ['G20', 'G91', 'M07', 'G01 X1', 'Y1', 'X-1', 'Y-0.999', 'M08', 'M02'];
+  const r = checkEducationalRules(lines, { geometry: { dialect: 'auto' }, boundaryReference: 'finished' });
+  const closure = get(r, 'closure');
+  assert.equal(closure.status, 'UNVERIFIABLE');
+  near(closure.measured?.value, 0.0254);
+  assert.match(closure.explanation, /file-rounding/);
 });

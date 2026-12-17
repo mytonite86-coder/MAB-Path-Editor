@@ -4,7 +4,7 @@ import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { checkEducationalRules, type EducationalOptions, type EducationalResult } from '../utils/educationalChecks';
 import { identifyInspectionDialect, inspectToolpath, type InspectionOptions } from '../utils/geometryInspection';
 import {
-  contourOptions, decimal, formatFinding, sourceLine, readHprSetup,
+  contourOptions, decimal, formatFinding, sourceLine, readHprSetup, readPhoenixSetup,
   type CheckerUnit, type ContourInput, type Intent,
 } from '../utils/checkerPresentation';
 
@@ -90,7 +90,10 @@ export default function EducationalChecker({ lines, findings, onFindings, onSele
   const has = (key: Field) => !!fields[key]?.trim();
   const setup = useMemo(() => readHprSetup(lines), [lines]);
   const declared = setup?.settings;
-  const declaredThickness = declared ? declared.thickness * (declared.unit === unit ? 1 : unit === 'mm' ? 25.4 : 1 / 25.4) : undefined;
+  const phoenixSetup = useMemo(() => readPhoenixSetup(lines), [lines]);
+  const phoenixThickness = phoenixSetup?.thickness;
+  const declaredInput = declared ? { value: declared.thickness, unit: declared.unit } : phoenixThickness;
+  const declaredThickness = declaredInput ? declaredInput.value * (declaredInput.unit === unit ? 1 : unit === 'mm' ? 25.4 : 1 / 25.4) : undefined;
   const thickness = read('thickness') ?? (!has('thickness') ? declaredThickness : undefined);
   const detected = useMemo(() => identifyInspectionDialect(lines), [lines]);
   const kerf = read('kerf');
@@ -162,19 +165,20 @@ export default function EducationalChecker({ lines, findings, onFindings, onSele
       </View>
       <Text style={styles.copy}>Program command format</Text>
       <View style={styles.row}>
-        {(['auto', 'planar', 'messer'] as const).map(mode =>
-          <Button key={mode} label={mode === 'auto' ? 'Automatic' : mode === 'planar' ? 'Standard planar' : 'G70 / M21 / M20 (Messer syntax)'}
+        {(['auto', 'phoenix', 'planar', 'messer'] as const).map(mode =>
+          <Button key={mode} label={mode === 'auto' ? 'Automatic' : mode === 'phoenix' ? 'Hypertherm Phoenix' : mode === 'planar' ? 'Standard planar' : 'G70 / M21 / M20 (Messer syntax)'}
             selected={dialect === mode} onPress={() => {
               invalidate(); setDialect(mode); setRows([]); setFields(previous => ({ ...previous, pairA: undefined, pairB: undefined }));
             }} />)}
       </View>
-      {dialect === 'auto' && <Text style={styles.copy}>{detected === 'messer' ? 'Recognized G70 / G91 / M86 program header.' : 'Using standard planar commands.'}</Text>}
+      {dialect === 'auto' && <Text style={styles.copy}>{detected === 'phoenix' ? 'Recognized Hypertherm Phoenix-style M07 / M08 commands.' : detected === 'messer' ? 'Recognized G70 / G91 / M86 program header.' : 'Using standard planar commands.'}</Text>}
       <Text style={styles.copy}>Cutting guidance</Text>
       <View style={styles.row}>
         <Button label="Hypertherm conventional" selected={hypertherm} onPress={() => { invalidate(); setHypertherm(true); }} />
         <Button label="Geometry only / other process" selected={!hypertherm} onPress={() => { invalidate(); setHypertherm(false); }} />
       </View>
       {hypertherm && <Text style={styles.copy}>For the conventional Hypertherm hole process, compare holes under 1 inch with 60% of the applicable chart feed. For True Hole or other specialized recipes, select geometry only and use the matching process chart.</Text>}
+      {phoenixThickness && <Text style={styles.copy}>Phoenix cut-chart selection declares {phoenixThickness.value} {phoenixThickness.unit} plate. {has('thickness') ? 'Manual thickness override is in use.' : 'Using declared thickness unless overridden.'}</Text>}
       {setup && <Text style={styles.copy}>{declared ? 'File declares HPR: ' + declared.amps + ' A, ' + declared.gas + ', ' + declared.thickness + ' ' + declared.unit + ' thick. ' + (has('thickness') ? 'Manual thickness override is in use.' : 'Using declared thickness unless overridden.') : setup.mixed ? 'Multiple HPR setup annotations; confirm the thickness manually.' : 'HPR process marker detected; no uniform thickness annotation recognized.'}</Text>}
       <View style={styles.row}>
         {hypertherm && field('chartFeed', 'Applicable chart feed (' + unit + '/min)', true)}
@@ -199,6 +203,12 @@ export default function EducationalChecker({ lines, findings, onFindings, onSele
       </View>
       <Button label={advanced ? 'Hide process and contour inputs' : 'Show process and contour inputs'} onPress={() => setAdvanced(!advanced)} />
       {advanced && <>
+        {phoenixSetup && (phoenixSetup.declarations.length > 0 || phoenixSetup.kerfs.length > 0 || phoenixSetup.feeds.length > 0) && <>
+          <Text style={styles.subheading}>Program-declared Phoenix settings</Text>
+          {phoenixSetup.declarations.map((item, index) => <Text key={'process-' + index} style={styles.copy}>Line {item.line}: {item.label} (V{item.variable}) = {item.value}</Text>)}
+          {phoenixSetup.kerfs.map(item => <Text key={'kerf-' + item.line} style={styles.copy}>Line {item.line}: programmed kerf {item.value} {item.unit}</Text>)}
+          {phoenixSetup.feeds.map(item => <Text key={'feed-' + item.line} style={styles.copy}>Line {item.line}: programmed feed {item.value} {item.unit}/min</Text>)}
+        </>}
         <Text style={styles.subheading}>Optional process limits</Text>
         <View style={styles.row}>
           {field('lead', 'Minimum lead-in (' + unit + ')', true)}
