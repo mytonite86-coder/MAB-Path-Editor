@@ -111,6 +111,34 @@ try {
       await run();
       await page.getByText('The open path is a confirmed intentional rip cut.', { exact: true }).waitFor();
     }
+    const phoenixProgram = [
+      'M19', 'G20', 'G91', 'M36 T1', 'M37 T1', 'G00 X1 Y1',
+      'G59 V507 F38', 'G59 V504 F400', 'G43 X0.148', 'G41', 'M07',
+      'F85', 'G01 X2', 'Y2', 'X-2', 'Y-2', 'M08', 'G40', 'M02', '',
+    ].join('\n');
+    const phoenixChooser = page.waitForEvent('filechooser');
+    await page.getByRole('button', { name: /Import CNC File/ }).click();
+    await (await phoenixChooser).setFiles({ name: 'phoenix.nc', mimeType: 'text/plain', buffer: Buffer.from(phoenixProgram) });
+    await page.getByText('Recognized Hypertherm Phoenix-style M07 / M08 commands.', { exact: true }).waitFor();
+    await page.getByText(/Phoenix cut-chart selection declares 1 in plate/).waitFor();
+    await page.getByRole('button', { name: 'Inches', exact: true }).click();
+    await page.getByLabel('Plate thickness (in)', { exact: true }).fill('');
+    await page.getByRole('button', { name: 'Finished edges' }).click();
+    await run();
+    await page.getByText('PASS · Path closure', { exact: true }).first().waitFor();
+    if (width === 1100) {
+      const toggle = page.getByRole('button', { name: 'Show process and contour inputs' });
+      if (await toggle.isVisible()) await toggle.click();
+      await page.getByText(/Plasma 1 current \(A\) \(V504\) = 400/).waitFor();
+      await page.getByText(/programmed kerf 0.148 in/).waitFor();
+      await page.getByText(/programmed feed 85 in\/min/).waitFor();
+    }
+    const phoenixExport = page.waitForEvent('download');
+    await page.getByText('Export', { exact: true }).click();
+    const phoenixStream = await (await phoenixExport).createReadStream();
+    const phoenixChunks = [];
+    for await (const chunk of phoenixStream) phoenixChunks.push(chunk);
+    assert.equal(Buffer.concat(phoenixChunks).toString(), phoenixProgram);
     let staleDownloads = 0;
     page.on('download', () => { staleDownloads += 1; });
     premium = false;
@@ -123,3 +151,4 @@ try {
 } finally {
   await browser.close();
 }
+

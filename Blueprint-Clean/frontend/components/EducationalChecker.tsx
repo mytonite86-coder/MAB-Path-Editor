@@ -1,10 +1,10 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 
 import { checkEducationalRules, type EducationalOptions, type EducationalResult } from '../utils/educationalChecks';
-import { inspectToolpath } from '../utils/geometryInspection';
+import { identifyInspectionDialect, inspectToolpath, type InspectionOptions } from '../utils/geometryInspection';
 import {
-  contourOptions, decimal, formatFinding, sourceLine,
+  contourOptions, decimal, formatFinding, sourceLine, readHprSetup, readPhoenixSetup,
   type CheckerUnit, type ContourInput, type Intent,
 } from '../utils/checkerPresentation';
 
@@ -15,7 +15,7 @@ type Props = {
   onSelectLine: (line: number) => void;
 };
 
-const lengths = ['thickness', 'kerf', 'lead', 'overburnMin', 'overburnMax'] as const;
+const lengths = ['thickness', 'kerf', 'lead', 'overburnMin', 'overburnMax', 'chartFeed'] as const;
 type Field = typeof lengths[number] | 'angle' | 'pairA' | 'pairB' | 'start' | 'first' | 'last' | 'off';
 type Fields = Partial<Record<Field, string>>;
 const names: Record<EducationalResult['rule'], string> = {
@@ -40,7 +40,8 @@ export default function EducationalChecker({ lines, findings, onFindings, onSele
   const [unit, setUnit] = useState<CheckerUnit>('in');
   const [fields, setFields] = useState<Fields>({});
   const [reference, setReference] = useState<EducationalOptions['boundaryReference']>();
-  const [messer, setMesser] = useState(false);
+  const [dialect, setDialect] = useState<NonNullable<InspectionOptions['dialect']>>('auto');
+  const [hypertherm, setHypertherm] = useState(true);
   const [intent, setIntent] = useState<Intent>('closed');
   const [pierce, setPierce] = useState(false);
   const [rows, setRows] = useState<ContourInput[]>([]);
@@ -53,7 +54,7 @@ export default function EducationalChecker({ lines, findings, onFindings, onSele
     setError('');
     setFields(previous => ({
       thickness: previous.thickness, kerf: previous.kerf, lead: previous.lead,
-      angle: previous.angle, overburnMin: previous.overburnMin, overburnMax: previous.overburnMax,
+      angle: previous.angle, overburnMin: previous.overburnMin, overburnMax: previous.overburnMax, chartFeed: previous.chartFeed,
     }));
   }, [lines]);
 
@@ -87,7 +88,14 @@ export default function EducationalChecker({ lines, findings, onFindings, onSele
   const read = (key: Field) => decimal(fields[key] ?? '');
   const line = (key: Field) => sourceLine(fields[key] ?? '', lines.length);
   const has = (key: Field) => !!fields[key]?.trim();
-  const thickness = read('thickness');
+  const setup = useMemo(() => readHprSetup(lines), [lines]);
+  const declared = setup?.settings;
+  const phoenixSetup = useMemo(() => readPhoenixSetup(lines), [lines]);
+  const phoenixThickness = phoenixSetup?.thickness;
+  const declaredInput = declared ? { value: declared.thickness, unit: declared.unit } : phoenixThickness;
+  const declaredThickness = declaredInput ? declaredInput.value * (declaredInput.unit === unit ? 1 : unit === 'mm' ? 25.4 : 1 / 25.4) : undefined;
+  const thickness = read('thickness') ?? (!has('thickness') ? declaredThickness : undefined);
+  const detected = useMemo(() => identifyInspectionDialect(lines), [lines]);
   const kerf = read('kerf');
 
   const addContour = () => {
@@ -99,7 +107,7 @@ export default function EducationalChecker({ lines, findings, onFindings, onSele
       setError('Use valid source lines in order. Supply both boundary lines if either is entered.');
       return;
     }
-    const contour = inspectToolpath(lines, { dialect: messer ? 'messer' : 'planar' }).contours.find(item => item.id === start);
+    const contour = inspectToolpath(lines, { dialect }).contours.find(item => item.id === start);
     if (!contour || (last !== undefined && last > contour.sourceLines[1]) ||
         (off !== undefined && off > contour.sourceLines[1])) {
       setError('Use the first supported cutting move of a run. Boundary and torch-off lines must belong to that run.');
@@ -111,9 +119,10 @@ export default function EducationalChecker({ lines, findings, onFindings, onSele
 
   const run = () => {
     invalidate();
-    const angle = read('angle'), lead = read('lead'), min = read('overburnMin'), max = read('overburnMax');
-    if ([...lengths, 'angle' as const].some(key => has(key) && read(key) === undefined) ||
+    const angle = read('angle'), lead = read('lead'), min = read('overburnMin'), max = read('overburnMax'), chartFeed = hypertherm ? read('chartFeed') : undefined;
+    if ([...lengths, 'angle' as const].some(key => (key !== 'chartFeed' || hypertherm) && has(key) && read(key) === undefined) ||
         (thickness !== undefined && thickness <= 0) || (kerf !== undefined && kerf <= 0) ||
+        (chartFeed !== undefined && chartFeed <= 0) ||
         (lead !== undefined && lead < 0) || (angle !== undefined && (angle < 0 || angle > 180)) ||
         (min !== undefined && max !== undefined && min > max)) {
       setError('Check the optional numbers. Thickness and kerf must be positive, and the overburn minimum cannot exceed the maximum.');
@@ -130,11 +139,12 @@ export default function EducationalChecker({ lines, findings, onFindings, onSele
     try {
       onFindings(checkEducationalRules(lines, {
         thickness: length(thickness), boundaryReference: reference,
-        geometry: { dialect: messer ? 'messer' : 'planar', contourIntent: options.intent },
+        geometry: { dialect, contourIntent: options.intent },
         contours: options.contours,
         facingKerfs: a !== undefined && b !== undefined && kerf !== undefined
           ? [{ partIds: [a, b], widths: [{ value: kerf, unit }, { value: kerf, unit }] }] : undefined,
-        process: { minLeadLength: length(lead), maxLeadJoinAngleDeg: angle, overburn: { min: length(min), max: length(max) } },
+        process: { minLeadLength: length(lead), maxLeadJoinAngleDeg: angle, overburn: { min: length(min), max: length(max) },
+          hyperthermHole: hypertherm ? { chartFeedMmPerMin: chartFeed === undefined ? undefined : chartFeed * (unit === 'in' ? 25.4 : 1) } : undefined },
       }));
       setFilter('all');
     } catch {
@@ -152,7 +162,26 @@ export default function EducationalChecker({ lines, findings, onFindings, onSele
       <View style={styles.row}>
         <Button label="Inches" selected={unit === 'in'} onPress={() => changeUnit('in')} />
         <Button label="Millimeters" selected={unit === 'mm'} onPress={() => changeUnit('mm')} />
-        <Button label="Messer dialect" selected={messer} onPress={() => { invalidate(); setMesser(!messer); }} />
+      </View>
+      <Text style={styles.copy}>Program command format</Text>
+      <View style={styles.row}>
+        {(['auto', 'phoenix', 'planar', 'messer'] as const).map(mode =>
+          <Button key={mode} label={mode === 'auto' ? 'Automatic' : mode === 'phoenix' ? 'Hypertherm Phoenix' : mode === 'planar' ? 'Standard planar' : 'G70 / M21 / M20 (Messer syntax)'}
+            selected={dialect === mode} onPress={() => {
+              invalidate(); setDialect(mode); setRows([]); setFields(previous => ({ ...previous, pairA: undefined, pairB: undefined }));
+            }} />)}
+      </View>
+      {dialect === 'auto' && <Text style={styles.copy}>{detected === 'phoenix' ? 'Recognized Hypertherm Phoenix-style M07 / M08 commands.' : detected === 'messer' ? 'Recognized G70 / G91 / M86 program header.' : 'Using standard planar commands.'}</Text>}
+      <Text style={styles.copy}>Cutting guidance</Text>
+      <View style={styles.row}>
+        <Button label="Hypertherm conventional" selected={hypertherm} onPress={() => { invalidate(); setHypertherm(true); }} />
+        <Button label="Geometry only / other process" selected={!hypertherm} onPress={() => { invalidate(); setHypertherm(false); }} />
+      </View>
+      {hypertherm && <Text style={styles.copy}>For the conventional Hypertherm hole process, compare holes under 1 inch with 60% of the applicable chart feed. For True Hole or other specialized recipes, select geometry only and use the matching process chart.</Text>}
+      {phoenixThickness && <Text style={styles.copy}>Phoenix cut-chart selection declares {phoenixThickness.value} {phoenixThickness.unit} plate. {has('thickness') ? 'Manual thickness override is in use.' : 'Using declared thickness unless overridden.'}</Text>}
+      {setup && <Text style={styles.copy}>{declared ? 'File declares HPR: ' + declared.amps + ' A, ' + declared.gas + ', ' + declared.thickness + ' ' + declared.unit + ' thick. ' + (has('thickness') ? 'Manual thickness override is in use.' : 'Using declared thickness unless overridden.') : setup.mixed ? 'Multiple HPR setup annotations; confirm the thickness manually.' : 'HPR process marker detected; no uniform thickness annotation recognized.'}</Text>}
+      <View style={styles.row}>
+        {hypertherm && field('chartFeed', 'Applicable chart feed (' + unit + '/min)', true)}
       </View>
       <View style={styles.row}>
         {field('thickness', 'Plate thickness (' + unit + ')', true)}
@@ -174,6 +203,12 @@ export default function EducationalChecker({ lines, findings, onFindings, onSele
       </View>
       <Button label={advanced ? 'Hide process and contour inputs' : 'Show process and contour inputs'} onPress={() => setAdvanced(!advanced)} />
       {advanced && <>
+        {phoenixSetup && (phoenixSetup.declarations.length > 0 || phoenixSetup.kerfs.length > 0 || phoenixSetup.feeds.length > 0) && <>
+          <Text style={styles.subheading}>Program-declared Phoenix settings</Text>
+          {phoenixSetup.declarations.map((item, index) => <Text key={'process-' + index} style={styles.copy}>Line {item.line}: {item.label} (V{item.variable}) = {item.value}</Text>)}
+          {phoenixSetup.kerfs.map(item => <Text key={'kerf-' + item.line} style={styles.copy}>Line {item.line}: programmed kerf {item.value} {item.unit}</Text>)}
+          {phoenixSetup.feeds.map(item => <Text key={'feed-' + item.line} style={styles.copy}>Line {item.line}: programmed feed {item.value} {item.unit}/min</Text>)}
+        </>}
         <Text style={styles.subheading}>Optional process limits</Text>
         <View style={styles.row}>
           {field('lead', 'Minimum lead-in (' + unit + ')', true)}
@@ -255,3 +290,4 @@ const styles = StyleSheet.create({
   flag: { backgroundColor: '#37232D', borderColor: '#FFABAF' },
   warning: { color: '#FFB8BC' },
 });
+

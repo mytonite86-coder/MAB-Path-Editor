@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { readFileSync } from 'node:fs';
+import { URL } from 'node:url';
+import { readHprSetup, readPhoenixSetup } from '../utils/checkerPresentation.ts';
 import { checkEducationalRules, type EducationalOptions, type EducationalResult } from '../utils/educationalChecks.ts';
 import { compare, mm } from '../utils/educationalMeasurements.ts';
 
@@ -162,4 +165,56 @@ test('distinguishes an incomplete contour from confirmed rip intent and missing 
   const bad = checkEducationalRules(metric('G0 X0 Y0', 'G91 G90', 'G1 X10'), options);
   assert.equal(get(bad, 'geometry').status, 'UNVERIFIABLE');
   assert.ok(bad.every(result => result.status === 'UNVERIFIABLE'));
+});
+
+
+test('actual HPR nest separates three closed boundaries from lead geometry and reads declared setup', () => {
+  const lines = readFileSync(new URL('./fixtures/combined-nest.cnc.txt', import.meta.url), 'utf8').split(/\r?\n/);
+  const setup = readHprSetup(lines);
+  assert.deepEqual(setup?.settings, { amps: 130, gas: 'O2/Air', thickness: 0.188, unit: 'in' });
+  assert.equal(readHprSetup([...lines, '(80Amp O2/Air 0.125 in Thick)'])?.mixed, true);
+  const results = checkEducationalRules(lines, {
+    geometry: { dialect: 'auto' }, boundaryReference: 'finished', thickness: inch(setup!.settings!.thickness),
+  });
+  assert.equal(results.filter(result => result.rule === 'closure' && result.status === 'PASS').length, 3);
+  assert.equal(results.filter(result => result.rule === 'part-spacing' && result.status === 'PASS').length, 3);
+  assert.equal(results.filter(result => result.rule === 'lead-in' && result.status === 'PASS').length, 3);
+  assert.equal(results.filter(result => result.rule === 'external-pierce' && result.status === 'UNVERIFIABLE').length, 3);
+  assert.deepEqual(results.filter(result => result.rule === 'closure').map(result => result.sourceLines), [[19, 39], [57, 77], [95, 115]]);
+});
+
+test('Hypertherm conventional hole feed compares actual modal F with verified chart feed under one inch', () => {
+  const check = (feed: string, chart: number | undefined, radius = 3, mode = 'G94') => checkEducationalRules([
+    'G21 G90 G17', mode, 'G0 X8 Y8', feed, 'G3 I' + radius, ...square(0, 0, 50),
+  ], { ...options, thickness: millimeters(2), process: { hyperthermHole: { chartFeedMmPerMin: chart } } });
+  const right = check('F60', 100);
+  assert.equal(get(right, 'small-hole-feed').status, 'PASS');
+  near(get(right, 'small-hole-feed').measured?.value, 0.6);
+  assert.equal(get(check('F100', 100), 'small-hole-feed').status, 'FLAG');
+  assert.equal(get(check('F60', undefined), 'small-hole-feed').status, 'UNVERIFIABLE');
+  assert.equal(get(check('F60', 100, 3, ''), 'small-hole-feed').status, 'UNVERIFIABLE');
+  assert.equal(check('F60', 100, 13).some(result => result.rule === 'small-hole-feed'), false);
+});
+
+
+test('Phoenix reads documented process declarations and kerf without applying commented settings', () => {
+  const lines = ['M19', 'G20', 'G91', 'M36 T1', 'M37 T1',
+    '(G59 V507 F44', 'G59 V504 F400)', 'G59 V507 F38', 'G59 V504 F400',
+    'G59 V601 F0.9', 'G43 X0.148', 'G41', 'M07', 'F85',
+    'G01 X1', 'Y1', 'X-1', 'Y-1', 'M08', 'G40', 'M02'];
+  const setup = readPhoenixSetup(lines);
+  assert.deepEqual(setup?.thickness, { value: 1, unit: 'in' });
+  assert.equal(setup?.declarations.length, 3);
+  assert.deepEqual(setup?.kerfs, [{ line: 11, value: 0.148, unit: 'in' }]);
+  assert.deepEqual(setup?.feeds, [{ line: 14, value: 85, unit: 'in' }]);
+  assert.equal(readPhoenixSetup(lines.map(line => line === 'G59 V507 F38' ? 'G59 V507 F999' : line))?.thickness, undefined);
+});
+
+test('bounded rounded closure stays advisory rather than incorrectly passing exact closure', () => {
+  const lines = ['G20', 'G91', 'M07', 'G01 X1', 'Y1', 'X-1', 'Y-0.999', 'M08', 'M02'];
+  const r = checkEducationalRules(lines, { geometry: { dialect: 'auto' }, boundaryReference: 'finished' });
+  const closure = get(r, 'closure');
+  assert.equal(closure.status, 'UNVERIFIABLE');
+  near(closure.measured?.value, 0.0254);
+  assert.match(closure.explanation, /file-rounding/);
 });

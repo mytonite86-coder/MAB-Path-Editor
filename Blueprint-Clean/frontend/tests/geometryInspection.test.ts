@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { readFileSync } from 'node:fs';
+import { URL } from 'node:url';
 import { inspectToolpath } from '../utils/geometryInspection.ts';
 import { inspectContours } from '../utils/inspectionGeometry.ts';
 
@@ -128,4 +130,95 @@ test('does not claim ownership or positive spacing for crossing, touching or sel
     assert.equal(result.spacingStatus, 'UNVERIFIABLE');
     assert.deepEqual(result.spacing, []);
   }
+});
+
+
+test('auto-recognizes actual HPR nest and retains rounded arcs and modal cut feed', () => {
+  const lines = readFileSync(new URL('./fixtures/combined-nest.cnc.txt', import.meta.url), 'utf8').split(/\r?\n/);
+  const original = lines.join('\n');
+  const result = inspectToolpath(lines, { dialect: 'auto' });
+  assert.equal(result.dialect, 'messer');
+  assert.equal(result.issues.length, 0);
+  assert.equal(result.contours.length, 3);
+  assert.equal(result.moves.filter(move => !move.rapid).length, 69);
+  assert.equal(result.moves.filter(move => move.rapid).length, 6);
+  assert.ok(result.moves.filter(move => !move.rapid).every(move => move.feedMmPerMin === 190 * 25.4));
+  assert.ok(result.moves.some(move => move.arc && move.arc.roundoff > 0.001));
+  assert.equal(lines.join('\n'), original);
+
+  const broken = lines.map((line, index) => index === 18 ? line.replace('I5.6686', 'I1') : line);
+  const bad = inspectToolpath(broken, { dialect: 'auto' });
+  assert.equal(bad.status, 'UNVERIFIABLE');
+  assert.equal(bad.issues[0].sourceLine, 18);
+  assert.ok(bad.moves.every(move => move.sourceLine < 18));
+});
+
+test('Phoenix process and torch commands are not mistaken for XY geometry or modal F', () => {
+  const lines = ['M19', 'G20', 'G91', 'M36 T1', 'M37 T1',
+    'G00 X2 Y3', 'G59 V504 F400', 'G59 V507 F38', 'G59 V600 F151',
+    'G43 X0.148', 'G41', 'M07', 'F85', 'G01 X1', 'Y1', 'X-1', 'Y-1',
+    'M08', 'G40', 'M08', 'M19', 'M02'];
+  const r = inspectToolpath(lines, { dialect: 'auto' });
+  assert.equal(r.dialect, 'phoenix');
+  assert.equal(r.issues.length, 0);
+  assert.equal(r.contours.length, 1);
+  assert.equal(r.contours[0].classification, 'external-profile');
+  near(r.contours[0].lengthMm, 101.6);
+  assert.equal(r.moves.length, 5);
+  assert.ok(r.moves.filter(move => !move.rapid).every(move => move.feedMmPerMin === 85 * 25.4));
+  assert.equal(r.reference, 'programmed-with-controller-compensation');
+});
+
+test('Phoenix G99 scales relative vectors and rotates both endpoints and arc centers before motion', () => {
+  const r = inspectToolpath(['G99 X0.25 Y270 I0 J0', 'G20', 'G91', 'M07',
+    'G01 X4', 'G03 X-4 I-2 J0', 'M08', 'M02'], { dialect: 'auto' });
+  assert.equal(r.issues.length, 0);
+  assert.equal(r.moves.length, 2);
+  near(r.moves[0].end.x, 0); near(r.moves[0].end.y, -25.4);
+  near(r.moves[1].arc!.center.x, 0); near(r.moves[1].arc!.center.y, -12.7);
+  near(r.moves[1].end.y, 0);
+  near(r.moves[1].lengthMm, Math.PI * 12.7);
+  const invalid = inspectToolpath(['G99 X1 Y0 I1 J0', 'G20', 'G91', 'M07', 'G01 X4', 'M08', 'M02'], { dialect: 'auto' });
+  assert.ok(invalid.issues.some(issue => issue.scope === 'program'));
+  assert.equal(invalid.moves.length, 0);
+});
+
+test('Nester full EIA section preserves source lines, ignores saved part copies and supports multiline comments', () => {
+  const wrapped = ['*****Nester 0.2', 'EnglishUnits', 'NumParts= 1', '****StartFullEIAText',
+    'G20', 'G91', '(G00 X900', 'M07', 'G01 Y900)', 'M07',
+    'G01 X1', 'Y1', 'X-1', 'Y-1', 'M08', 'M02', '****EndFullEIAText',
+    '***StartPartEIAText', 'G20', 'G91', 'M07', 'G01 X400', 'M08', 'M02', '***EndPartEIAText'];
+  const r = inspectToolpath(wrapped, { dialect: 'auto' });
+  assert.equal(r.issues.length, 0);
+  assert.equal(r.moves.length, 4);
+  assert.deepEqual(r.moves.map(move => move.sourceLine), [10, 11, 12, 13]);
+  assert.equal(r.contours[0].closure, 'closed');
+  assert.equal(inspectToolpath(wrapped.filter(line => line !== '****EndFullEIAText'), { dialect: 'phoenix' }).status, 'UNVERIFIABLE');
+});
+
+test('unknown Phoenix commands and invalid process blocks still stop downstream geometry', () => {
+  for (const bad of ['M621', 'G59 V600 F151 X1', 'G43 X0.1 Y4', 'M36 T2', 'G99 X1 Y45 I0 J0', 'G92 X0']) {
+    const lines = ['G20', 'G91', 'G00 X1 Y2', bad, 'M07', 'G01 X1', 'M08', 'M02'];
+    const r = inspectToolpath(lines, { dialect: 'auto' });
+    assert.equal(r.issues[0].sourceLine, 3, bad);
+    assert.equal(r.issues[0].scope, 'program', bad);
+    assert.ok(r.moves.every(move => move.sourceLine < 3), bad);
+  }
+});
+
+test('owner-confirmed HPR process switches preserve XY in the calibrated sequence only', () => {
+  const lines = ['%', 'G70', 'G91', 'M86', 'G00 X2 Y3', '(SETTING HPR TO CUT)',
+    'G41 K0.05', 'M621', 'F100', 'M21', 'M14', 'G01 X1', 'Y1', 'X-1', 'Y-1',
+    'M20', 'M15', 'G40', 'M620', 'M30'];
+  const r = inspectToolpath(lines, { dialect: 'auto' });
+  assert.equal(r.issues.length, 0);
+  assert.equal(r.moves.length, 5);
+  assert.equal(r.contours[0].closure, 'closed');
+  assert.equal(inspectToolpath(lines.filter(line => !line.includes('SETTING HPR')), { dialect: 'auto' }).issues[0].scope, 'program');
+});
+
+test('Phoenix transformed absolute motion is not guessed', () => {
+  const r = inspectToolpath(['G99 X0.25 Y0 I0 J0', 'G20', 'G91', 'M07', 'G90', 'G01 X4', 'M08', 'M02'], { dialect: 'phoenix' });
+  assert.equal(r.status, 'UNVERIFIABLE');
+  assert.equal(r.moves.length, 0);
 });

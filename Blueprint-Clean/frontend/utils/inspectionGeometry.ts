@@ -5,10 +5,12 @@ export type Move = {
   end: Point;
   sourceLine: number;
   lengthMm: number;
+  /** File rounding bound, separate from machine or manufacturing tolerance. */
+  roundingBoundMm?: number;
   arc?: { center: Point; radius: number; angle: number; sweep: number; roundoff: number };
 };
 
-export type CutPath = { moves: Move[]; intent?: 'closed' | 'rip' };
+export type CutPath = { moves: Move[]; intent?: 'closed' | 'rip'; closureAllowanceMm?: number };
 
 type Edge = { start: Point; end: Point; sourceLine: number };
 type Boundary = { edges: Edge[]; errorMm: number };
@@ -163,7 +165,7 @@ export function inspectContours(paths: readonly CutPath[], complete: boolean) {
   let budget = MAX_TOPOLOGY_EDGES;
   let unresolvedBoundary = !complete;
   const boundaries = new Map<number, Boundary>();
-  const contours = paths.map(({ moves, intent }, index) => {
+  const contours = paths.map(({ moves, intent, closureAllowanceMm = 0 }, index) => {
     const first = moves[0];
     const last = moves[moves.length - 1];
     let lengthMm = 0;
@@ -180,7 +182,7 @@ export function inspectContours(paths: readonly CutPath[], complete: boolean) {
     // Numerical roundoff is distinct from controller resolution or kerf.
     const roundoffMm = Number.EPSILON * 8 * (coordinateScale + lengthMm);
     const closure = maxJoinGapMm > roundoffMm ? 'discontinuous' as const :
-      endpointGapMm <= roundoffMm ? 'closed' as const :
+      endpointGapMm <= roundoffMm + closureAllowanceMm ? 'closed' as const :
       intent === 'rip' ? 'intentional-rip' as const :
       intent === 'closed' ? 'incomplete' as const : 'open-intent-unknown' as const;
     let reason: string | undefined;
@@ -206,7 +208,7 @@ export function inspectContours(paths: readonly CutPath[], complete: boolean) {
       sourceLines: [first.sourceLine, last.sourceLine] as [number, number],
       closure,
       classification: 'UNVERIFIABLE' as Classification,
-      lengthMm, endpointGapMm, maxJoinGapMm, roundoffMm, reason,
+      lengthMm, endpointGapMm, maxJoinGapMm, roundoffMm, closureAllowanceMm, reason,
       partId: undefined as number | undefined,
     };
   });
@@ -276,3 +278,4 @@ export function inspectContours(paths: readonly CutPath[], complete: boolean) {
     spacingStatus: unresolvedBoundary || ambiguous.size > 0 ? 'UNVERIFIABLE' as const : 'MEASURED' as const,
   };
 }
+
