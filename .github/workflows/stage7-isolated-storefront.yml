@@ -36,6 +36,7 @@ jobs:
         with:
           ref: 2a8e55e1ce2c7b4f2f307f4cd0a5c4ed6f8b2f0c
           path: candidate
+          fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-python@v5
         with:
