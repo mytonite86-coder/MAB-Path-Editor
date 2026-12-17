@@ -24,10 +24,9 @@ def test_protected_current_mab_functions_and_modules_unchanged():
     old=functions(deployed('server.py')); new=functions(Path('server.py').read_text())
     names={name for name in old if any(token in name for token in ['shopify','activation','fulfillment','license'])}
     names.update(['configure_stripe','create_checkout_session','build_checkout_return_urls','get_checkout_status','get_user_entitlements','build_access_token_for_user','get_current_user_info'])
-    # These three Shopify entrypoints intentionally gain SVG-only routing.
-    # All M.A.B. activation helpers, Stripe payments, authentication and
-    # unrelated Shopify functions must stay identical to deployed M.A.B.
-    names -= {'deliver_shopify_order', 'shopify_order_paid', 'shopify_refund_created'}
+    # Paid Shopify handlers record provenance, refunds target verified units,
+    # and the current-user endpoint revalidates individual premium access.
+    names -= {'deliver_shopify_order', 'shopify_order_paid', 'shopify_order_created', 'shopify_refund_created', 'get_current_user_info'}
     # Password recovery adds exactly one JWT claim for revoking old sessions.
     token_function = new['build_access_token_for_user']
     [claims] = [node for node in ast.walk(token_function)
@@ -35,6 +34,12 @@ def test_protected_current_mab_functions_and_modules_unchanged():
     claim_index = next(i for i, key in enumerate(claims.keys) if isinstance(key, ast.Constant) and key.value == 'password_version')
     assert ast.unparse(claims.values.pop(claim_index)) == "user.get('password_version', 0)"
     claims.keys.pop(claim_index)
+    checkout = new['create_checkout_session']
+    [purchase] = [node for node in ast.walk(checkout)
+                  if isinstance(node, ast.Dict) and any(isinstance(key, ast.Constant) and key.value == 'individual_purchase_schema' for key in node.keys)]
+    index = next(i for i, key in enumerate(purchase.keys) if isinstance(key, ast.Constant) and key.value == 'individual_purchase_schema')
+    assert ast.unparse(purchase.values.pop(index)) == '1'
+    purchase.keys.pop(index)
     for name in names: assert ast.dump(new[name])==ast.dump(old[name]), name
     old_auth = functions(deployed('auth.py'))
     current_auth = functions(Path('auth.py').read_text())

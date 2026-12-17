@@ -42,6 +42,13 @@ from checkout_attribution import (
     normalize_checkout_attribution,
 )
 from subscription_policy import has_any_entitlement, subscription_access_action
+from individual_access import (
+    individual_order_lines, is_refunded, purchase_key, record_grant, record_refund,
+    record_shopify_individual_refund, remember_legacy_projection, remember_shopify_order,
+    resolve_individual_access,
+)
+from classroom_licenses import register_classroom_routes
+from classroom_shopify import register_classroom_shopify_routes
 from activation_codes import (
     SHOPIFY_MAB_PRODUCT_ID,
     SHOPIFY_MAB_VARIANT_ID,
@@ -66,6 +73,7 @@ from shopify_delivery import (
     normalize_shopify_customer_email,
     send_shopify_activation_email,
     send_shopify_fulfillment_email,
+    send_classroom_purchase_email,
 )
 from fulfillment_router import build_fulfillment_route
 from password_reset import register_password_reset_routes
@@ -481,6 +489,10 @@ async def shopify_order_paid(request: Request):
             detail="A valid purchaser email is required for fulfillment.",
         ) from exc
 
+    await remember_shopify_order(
+        users_collection.database.individual_shopify_orders, shop_domain, order_id,
+        individual_order_lines(order, SHOPIFY_MAB_PRODUCT_ID, SHOPIFY_MAB_VARIANT_ID),
+    )
     for unit in range(1, route["mab_license_quantity"] + 1):
         await issue_shopify_activation_code(
             activation_codes_collection,
@@ -549,6 +561,10 @@ async def shopify_order_created(request: Request):
             detail="A valid purchaser email is required for fulfillment.",
         ) from exc
 
+    await remember_shopify_order(
+        users_collection.database.individual_shopify_orders, shop_domain, order_id,
+        individual_order_lines(order, SHOPIFY_MAB_PRODUCT_ID, SHOPIFY_MAB_VARIANT_ID),
+    )
     for unit in range(1, route["mab_license_quantity"] + 1):
         await issue_shopify_activation_code(
             activation_codes_collection,
@@ -642,7 +658,11 @@ async def shopify_refund_created(request: Request):
         order_id,
         "refunded",
     )
-    return {"status": "recorded", "licenses_flagged": affected}
+    revoked = await record_shopify_individual_refund(
+        users_collection.database.individual_shopify_orders,
+        users_collection.database.individual_purchases, shop_domain, order_id, payload,
+    ) if mab_refund else 0
+    return {"status": "recorded", "licenses_flagged": affected, "individual_units_matched": revoked}
 
 
 
@@ -993,8 +1013,41 @@ async def apply_premium_upgrade(
     if product_id not in MAB_PAYMENT_ENTITLEMENTS or transaction.get("user_id") != user_id:
         return False
 
+    intent = stripe_id(stripe_value(status_payload, "payment_intent"))
+    amount = stripe_value(status_payload, "amount_total")
+    verified = (
+        isinstance(intent, str) and intent.startswith("pi_")
+        and stripe_value(status_payload, "payment_status") == "paid"
+        and stripe_value(status_payload, "currency") == "usd"
+        and type(amount) is int and amount > 0
+    )
+    ledger = users_collection.database.individual_purchases
+    if not verified and (transaction.get("individual_purchase_schema") or transaction.get("individual_payment_intent")):
+        return False
+    if verified:
+        bound = await payment_transactions_collection.update_one(
+            {"session_id": session_id, "user_id": user_id, "$or": [
+                {"individual_payment_intent": {"$exists": False}},
+                {"individual_payment_intent": intent},
+            ]},
+            {"$set": {"individual_payment_intent": intent}},
+        )
+        if not bound.matched_count:
+            return False
+        if not await remember_legacy_projection(users_collection, user_id):
+            return False
+        if not await record_grant(ledger, "stripe", intent, user_id, session_id, amount):
+            return False
+        grant = await ledger.find_one({"_id": purchase_key("stripe", intent)})
+        if is_refunded(grant):
+            return False
     if transaction.get("processed_upgrade"):
         return True
+    if not verified:
+        # Preserve old flows without trustworthy receipt evidence as legacy access.
+        await users_collection.update_one(
+            {"_id": ObjectId(user_id)}, {"$set": {"individual_legacy_access": True}},
+        )
 
     now_iso = datetime.now(timezone.utc).isoformat()
 
@@ -1680,6 +1733,12 @@ async def get_current_user_info(current_user: dict = Depends(get_current_user)):
     if not user:
         raise HTTPException(status_code=404, detail="User not found")
 
+    active = await resolve_individual_access(users_collection.database.individual_purchases, user)
+    if not active:
+        user["entitlements"] = [item for item in user.get("entitlements", []) if item not in {"mab_s1", "mab_s1.5"}]
+    elif not user.get("is_premium"):
+        user["entitlements"] = list(set(user.get("entitlements", [])) | {"mab_s1"})
+    user["is_premium"] = active
     return build_user_response(user)
 
 
@@ -1717,6 +1776,20 @@ async def activate_premium(
         raise HTTPException(
             status_code=400,
             detail="Code is invalid, already used, or unavailable.",
+        )
+    identity = redemption.get("shopify_license_key")
+    if identity:
+        ledger = users_collection.database.individual_purchases
+        if not await remember_legacy_projection(users_collection, user_id):
+            raise HTTPException(status_code=404, detail="User not found.")
+        if not await record_grant(ledger, "shopify", identity, user_id, code_hash):
+            raise HTTPException(status_code=409, detail="Purchase attribution needs review.")
+        grant = await ledger.find_one({"_id": purchase_key("shopify", identity)})
+        if is_refunded(grant):
+            raise HTTPException(status_code=409, detail="This purchase was refunded.")
+    else:
+        await users_collection.update_one(
+            {"_id": ObjectId(user_id)}, {"$set": {"individual_legacy_access": True}},
         )
     if redemption.get("entitlement_status") == "complete":
         user = await users_collection.find_one(
@@ -2033,6 +2106,7 @@ async def create_checkout_session(
         "status": "open",
         "payment_status": "pending",
         "processed_upgrade": False,
+        "individual_purchase_schema": 1,
         "created_at": now_iso,
         "updated_at": now_iso,
     }
@@ -2203,6 +2277,17 @@ async def stripe_webhook(request: Request):
             event_type=event_type,
         )
 
+    elif event_type == "charge.refunded":
+        intent = stripe_id(stripe_value(stripe_object, "payment_intent"))
+        amount = stripe_value(stripe_object, "amount")
+        if (isinstance(intent, str) and intent.startswith("pi_") and type(amount) is int and amount > 0
+                and stripe_value(stripe_object, "amount_refunded") == amount
+                and stripe_value(stripe_object, "refunded") is True
+                and stripe_value(stripe_object, "paid") is True
+                and stripe_value(stripe_object, "currency") == "usd"):
+            receipt = stripe_id(stripe_object)
+            if isinstance(receipt, str) and receipt.startswith("ch_"):
+                await record_refund(users_collection.database.individual_purchases, "stripe", intent, receipt, amount)
     elif event_type in subscription_events:
         await sync_product_subscription(
             stripe_object,
@@ -2239,6 +2324,11 @@ async def readiness_check():
 
 # Include the router in the main app
 register_password_reset_routes(api_router, lambda: (users_collection, password_reset_limits))
+register_classroom_routes(api_router, db.classroom_licenses)
+register_classroom_shopify_routes(
+    api_router, db.classroom_purchases, db.classroom_licenses,
+    verified_shopify_webhook, send_classroom_purchase_email,
+)
 app.include_router(api_router)
 
 app.add_middleware(
@@ -2259,6 +2349,11 @@ async def initialize_license_indexes():
     await ensure_activation_indexes(activation_codes_collection)
     await ensure_shopify_order_state_indexes(shopify_order_states_collection)
     await ensure_fulfillment_indexes(shopify_fulfillments_collection)
+
+
+@app.on_event("startup")
+async def initialize_classroom_indexes():
+    await db.classroom_licenses.create_index("code_hash", unique=True)
 
 
 @app.on_event("startup")

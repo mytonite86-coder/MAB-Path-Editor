@@ -30,7 +30,7 @@ def anyio_backend():
 
 
 @pytest.mark.anyio
-async def test_new_price_checkout_preserves_existing_records(isolated_collections, monkeypatch):
+async def test_current_individual_checkout_preserves_existing_records(isolated_collections, monkeypatch):
     captured = {}
     def create_session(**params):
         captured.update(params)
@@ -42,25 +42,26 @@ async def test_new_price_checkout_preserves_existing_records(isolated_collection
     await isolated_collections.users.insert_one(old_user.copy())
     await isolated_collections.payment_transactions.insert_one(old_transaction.copy())
     await server.create_checkout_session(
-        CreateCheckoutSessionRequest(package_id="mab_s1_monthly", origin_url="https://mytonite86-coder.github.io/MAB-Path-Editor"),
+        CreateCheckoutSessionRequest(package_id="mab_s1_payment", origin_url="https://mytonite86-coder.github.io/MAB-Path-Editor"),
         request=None,
         current_user={"user_id": str(ObjectId()), "email": "price-test@example.invalid"},
     )
     price = captured["line_items"][0]["price_data"]
-    assert captured["mode"] == "subscription"
-    assert price["unit_amount"] == 1499
+    assert captured["mode"] == "payment"
+    assert price["unit_amount"] == 3000
     assert price["currency"] == "usd"
-    assert price["recurring"] == {"interval": "month", "interval_count": 1}
-    assert captured["metadata"]["product_id"] == "mab_s1"
-    assert captured["metadata"]["package_id"] == "mab_s1_monthly"
+    assert "recurring" not in price
+    assert captured["metadata"]["product_id"] == "mab_s1.5"
+    assert captured["metadata"]["package_id"] == "mab_s1.5_payment"
     assert price["product_data"]["name"] == "M.A.B. S1.5"
-    assert "/MAB-Path-Editor/path?" in captured["success_url"]
+    assert captured["success_url"].startswith("https://mytonite86-coder.github.io/MAB-Path-Editor?")
+    assert "session_id={CHECKOUT_SESSION_ID}" in captured["success_url"]
     assert "checkout=success" in captured["success_url"]
-    assert server.PREMIUM_PACKAGES["pathseal_monthly"]["amount"] == 9.99
+    assert "mab_s1_monthly" not in server.PREMIUM_PACKAGES
     assert await isolated_collections.users.find_one({"_id": old_user["_id"]}) == old_user
     assert await isolated_collections.payment_transactions.find_one({"_id": old_transaction["_id"]}) == old_transaction
     new_transaction = await isolated_collections.payment_transactions.find_one({"session_id": "cs_test_price_only"})
-    assert new_transaction["amount"] == 14.99
+    assert new_transaction["amount"] == 30.00
 
 
 @pytest.mark.anyio
