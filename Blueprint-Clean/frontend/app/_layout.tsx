@@ -2,9 +2,11 @@ import { Stack } from 'expo-router';
 import { AuthProvider } from '../context/AuthContext';
 import { ClassroomProvider } from '../context/ClassroomContext';
 import React from 'react';
+import { LanguageProvider } from '../context/LanguageContext';
 
 export default function RootLayout() {
   return (
+    <LanguageProvider>
     <AuthProvider>
       <ClassroomProvider>
       <Stack screenOptions={{ headerShown: false }}>
@@ -15,6 +17,7 @@ export default function RootLayout() {
       </Stack>
       </ClassroomProvider>
     </AuthProvider>
+    </LanguageProvider>
   );
 }
 

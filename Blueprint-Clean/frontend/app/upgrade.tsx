@@ -6,18 +6,18 @@ import {
   Linking,
   Platform,
   StyleSheet,
-  Text,
   TouchableOpacity,
   View,
   ScrollView,
-  TextInput,
   useWindowDimensions,
 } from 'react-native';
+import { Text, TextInput, useLanguage, LanguageSelector } from '../context/LanguageContext';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { API_URL } from '@/config/api';
 
 
 export default function Upgrade() {
+  const { t } = useLanguage();
   const router = useRouter();
 
   const { refreshUser, isPro } = useAuth();
@@ -27,9 +27,9 @@ export default function Upgrade() {
 
   const showMessage = (title: string, message: string) => {
     if (Platform.OS === 'web' && typeof window !== 'undefined') {
-      window.alert(message);
+      window.alert(t(message));
     } else {
-      Alert.alert(title, message);
+      Alert.alert(t(title), t(message));
     }
   };
 
@@ -138,9 +138,9 @@ const handleSubscribe = async () => {
       error instanceof Error ? error.message : 'Checkout failed.';
 
     if (Platform.OS === 'web') {
-      window.alert(message);
+      window.alert(t(message));
     } else {
-      Alert.alert('Checkout Error', message);
+      Alert.alert(t('Checkout Error'), t(message));
     }
   }
 };
@@ -154,6 +154,7 @@ const handleSubscribe = async () => {
       contentContainerStyle={styles.container}
       showsVerticalScrollIndicator={false}
     >
+      <LanguageSelector />
       <View style={styles.heading}>
         <Text style={[styles.title, compact && styles.compactTitle]}>
           <Text style={styles.brandWhite}>M.A.B. </Text>

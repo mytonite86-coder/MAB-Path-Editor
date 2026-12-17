@@ -2,8 +2,7 @@ import React, { useEffect, useState, useRef } from 'react';
 
 import {
   View,
-  Text,
-  TextInput,
+  Text as NativeText,
   StyleSheet,
   TouchableOpacity,
   ScrollView,
@@ -11,6 +10,7 @@ import {
   Platform,
   useWindowDimensions,
 } from 'react-native';
+import { Text, TextInput, useLanguage, LanguageSelector } from '../context/LanguageContext';
 import { Ionicons } from '@expo/vector-icons';
 import * as DocumentPicker from 'expo-document-picker';
 import * as FileSystem from 'expo-file-system/legacy';
@@ -54,6 +54,7 @@ const movementColor: Record<MovementMode, string> = {
 };
 
 export default function Path() {
+  const { t } = useLanguage();
   const { width: viewportWidth } = useWindowDimensions();
   const isCompact = viewportWidth < 560;
   const codeScrollRef = useRef<ScrollView>(null);
@@ -241,6 +242,7 @@ return (
   contentContainerStyle={[styles.content, isCompact && styles.contentCompact]}
   keyboardShouldPersistTaps="handled"
 >
+    <LanguageSelector />
     <View style={styles.pageHeader}>
       <View style={styles.headingIcon}>
         <Ionicons name="settings-outline" size={25} color="#0A84FF" />
@@ -253,7 +255,7 @@ return (
     </View>
 
     {classroom.seat ? <View style={styles.panel}>
-      <Text style={styles.panelText}>Classroom seat {classroom.seat.seat} of {classroom.seat.capacity}</Text>
+      <Text style={styles.panelText}>{t('Classroom seat {0} of {1}', classroom.seat.seat, classroom.seat.capacity)}</Text>
       <TouchableOpacity accessibilityRole="button" style={styles.secondaryButton} onPress={() => void classroom.release()}>
         <Text style={styles.primaryText}>{classroom.phase === 'releasing' ? 'Retry classroom sign-out' : 'Sign out of classroom seat'}</Text>
       </TouchableOpacity>
@@ -359,7 +361,7 @@ return (
     <View style={styles.partControlRow}>
       <TouchableOpacity
         accessibilityRole="button"
-        accessibilityLabel="Rotate selected part counterclockwise"
+        accessibilityLabel={t('Rotate selected part counterclockwise')}
         disabled={editorMode !== 'part' || !selectedPartId}
         style={[styles.rotationButton, (editorMode !== 'part' || !selectedPartId) && styles.partControlDisabled]}
         onPress={() => rotateSelectedPart('ccw')}
@@ -378,7 +380,7 @@ return (
       ><Text style={styles.modeButtonText}>{editorMode === 'line' ? 'LINE | PART' : 'LINE | PART ✓'}</Text></TouchableOpacity>
       <TouchableOpacity
         accessibilityRole="button"
-        accessibilityLabel="Rotate selected part clockwise"
+        accessibilityLabel={t('Rotate selected part clockwise')}
         disabled={editorMode !== 'part' || !selectedPartId}
         style={[styles.rotationButton, (editorMode !== 'part' || !selectedPartId) && styles.partControlDisabled]}
         onPress={() => rotateSelectedPart('cw')}
@@ -387,7 +389,7 @@ return (
     <Text style={styles.partModeNotice}>
       {partModeAvailable
         ? editorMode === 'part'
-          ? selectedPartId ? `PART mode · ${selectedPartId} selected` : 'PART mode · tap verified part geometry to select the whole part'
+          ? selectedPartId ? t('PART mode · {0} selected', selectedPartId) : 'PART mode · tap verified part geometry to select the whole part'
           : 'LINE mode · individual source-line editing remains active'
         : 'PART mode unavailable · controller/program identity is not verified'}
     </Text>
@@ -472,7 +474,7 @@ return (
 >
    {editorMode === 'part' && <TouchableOpacity
      accessibilityRole="button"
-     accessibilityLabel="Deselect programmed part"
+     accessibilityLabel={t('Deselect programmed part')}
      activeOpacity={1}
      onPress={() => { setSelectedPartId(null); selectedPartRef.current = null; setEditError(''); }}
      style={StyleSheet.absoluteFill}
@@ -512,8 +514,8 @@ return (
     <TouchableOpacity
       accessibilityRole="button"
       accessibilityLabel={point.line === undefined
-        ? 'Toolpath movement'
-        : `Select source line ${point.line + 1}${isFlagged ? ', checker warning' : ''}`}
+        ? t('Toolpath movement')
+        : t(isFlagged ? 'Select source line {0}, checker warning' : 'Select source line {0}', point.line + 1)}
       activeOpacity={0.7}
       disabled={editorMode === 'line' ? point.line === undefined : point.programPartId === undefined}
       onPress={() => selectPreviewPoint(point)}
@@ -534,7 +536,7 @@ return (
     {point.pierce && (
       <TouchableOpacity
         accessibilityRole="button"
-        accessibilityLabel={`Pierce at source line ${(point.line ?? 0) + 1}`}
+        accessibilityLabel={t('Pierce at source line {0}', (point.line ?? 0) + 1)}
         onPress={() => selectPreviewPoint(point)}
         style={[
           styles.pierceMarker,
@@ -548,7 +550,7 @@ return (
     {point.commandEnd && (point.geometry === 'arc-cw' || point.geometry === 'arc-ccw') && (
       <Text
         pointerEvents="none"
-        accessibilityLabel={`Cut ${point.geometry === 'arc-cw' ? 'clockwise' : 'counterclockwise'} arc direction`}
+        accessibilityLabel={t(point.geometry === 'arc-cw' ? 'Cut clockwise arc direction' : 'Cut counterclockwise arc direction')}
         style={[styles.arcDirection, { left: x2 - 6, top: y2 - 18 }]}
       >
         {point.geometry === 'arc-cw' ? '↻' : '↺'}
@@ -557,7 +559,7 @@ return (
     {showLineIds && point.commandEnd && point.line !== undefined && (
       <TouchableOpacity
         accessibilityRole="button"
-        accessibilityLabel={`Select source line ${point.line + 1}`}
+        accessibilityLabel={t('Select source line {0}', point.line + 1)}
         onPress={() => selectPreviewPoint(point)}
         style={[
           styles.lineIdBadge,
@@ -577,7 +579,7 @@ return (
       
   </ScrollView>
   <View style={styles.coordinateRow}>
-    <Text style={styles.coordinateText}>X {signed(preview.minX)} to {signed(preview.maxX)} | Y {signed(preview.minY)} to {signed(preview.maxY)}</Text>
+    <Text style={styles.coordinateText}>{t('X {0} to {1} | Y {2} to {3}', signed(preview.minX), signed(preview.maxX), signed(preview.minY), signed(preview.maxY))}</Text>
     <Text style={styles.coordinateText}>+X right, +Y up</Text>
   </View>
 </View>
@@ -589,7 +591,7 @@ return (
   </View>
 
   <View style={styles.selectedSummary}>
-    <Text style={styles.selectedTitle}>Selected line: {selectedLine === null ? 'none' : selectedLine + 1}</Text>
+    <Text style={styles.selectedTitle}>{selectedLine === null ? t('Selected line: none') : t('Selected line: {0}', selectedLine + 1)}</Text>
     <Text style={styles.inspectNotice}>
       {selectedLine === null
         ? 'Tap a line in the preview or select from code to view details.'
@@ -611,7 +613,7 @@ return (
       scrollEventThrottle={16}
     >
       {fileContent.map((line, i) => (
-        <Text
+        <NativeText
           key={i}
           onPress={() => selectSourceLine(i)}
           style={[
@@ -622,7 +624,7 @@ return (
           ]}
         >
           {i + 1}. {line}
-        </Text>
+        </NativeText>
       ))}
     </ScrollView>
   )}
@@ -634,19 +636,19 @@ return (
   onMoveShouldSetResponder={() => true}
   style={{ maxHeight: 180 }}
 >
-    <Text style={styles.panelText}>
+    <NativeText style={styles.panelText}>
       {selectedLine !== null
         ? fileContent[selectedLine]
         : ''}
-    </Text>
+    </NativeText>
   </ScrollView>}
 
   {selectedLine !== null && <Text style={styles.panelText}>{coordinateDescription(fileContent, selectedLine)}</Text>}
   {measured ? <Text style={styles.panelText}>
-    Start X {signed(measured.start.x)}  Y {signed(measured.start.y)}{'\n'}
-    End X {signed(measured.end.x)}  Y {signed(measured.end.y)}{'\n'}
+    {t('Start X {0}  Y {1}', signed(measured.start.x), signed(measured.start.y))}{'\n'}
+    {t('End X {0}  Y {1}', signed(measured.end.x), signed(measured.end.y))}{'\n'}
     ΔX {signed(measured.dx)}  ΔY {signed(measured.dy)}{'\n'}
-    Endpoint distance {Number(measured.endpointDistance.toFixed(4))}{measured.mode === 'G02' || measured.mode === 'G03' ? ' (chord, not arc length)' : ''}
+    {t('Endpoint distance {0}', Number(measured.endpointDistance.toFixed(4)))}{measured.mode === 'G02' || measured.mode === 'G03' ? t(' (chord, not arc length)') : ''}
   </Text> : selectedLine !== null ? <Text style={styles.panelText}>No preview movement on this source line.</Text> : null}
   {selectedLine !== null && <View style={styles.moveNavigation}>
     <TouchableOpacity accessibilityRole="button" disabled={previousMove === undefined} onPress={() => previousMove !== undefined && selectSourceLine(previousMove)}><Text style={[styles.navigationText, previousMove === undefined && styles.disabledText]}>Previous move</Text></TouchableOpacity>
@@ -660,12 +662,12 @@ return (
   <Ionicons name="create-outline" size={24} color="#0A84FF" />
   <Text style={styles.panelTitle}>Edit Line Values</Text>
 </View>
-{measurementDraft && <Text accessibilityLabel="Draft line measurements" style={styles.panelText}>
-  Draft start X {measurementDraft.start.x} Y {measurementDraft.start.y}{'\n'}
-  Draft end X {measurementDraft.end.x} Y {measurementDraft.end.y}{'\n'}
-  Draft ΔX {measurementDraft.dx} ΔY {measurementDraft.dy}{'\n'}
-  Source after Apply: {measurementDraft.source}{'\n'}
-  Uses the displayed coordinate modes and preview assumptions, not verified machine position. Following movement may start at this new endpoint.
+{measurementDraft && <Text accessibilityLabel={t('Draft line measurements')} style={styles.panelText}>
+  {t('Draft start X {0} Y {1}', measurementDraft.start.x, measurementDraft.start.y)}{'\n'}
+  {t('Draft end X {0} Y {1}', measurementDraft.end.x, measurementDraft.end.y)}{'\n'}
+  {t('Draft ΔX {0} ΔY {1}', measurementDraft.dx, measurementDraft.dy)}{'\n'}
+  {t('Source after Apply: {0}', measurementDraft.source)}{'\n'}
+  {t('Uses the displayed coordinate modes and preview assumptions, not verified machine position. Following movement may start at this new endpoint.')}
 </Text>}
 {measurementDraftError !== '' && <Text accessibilityRole="alert" style={styles.panelText}>{measurementDraftError}</Text>}
   
@@ -673,23 +675,23 @@ return (
 <View style={styles.fieldGrid}>
   <View style={styles.fieldGroup}>
     <Text style={styles.fieldLabel}>X</Text>
-    <TextInput style={styles.fieldInput} value={editX} accessibilityLabel="Source X" onChangeText={setEditX} />
+    <TextInput style={styles.fieldInput} value={editX} accessibilityLabel={t('Source X')} onChangeText={setEditX} />
   </View>
   <View style={styles.fieldGroup}>
     <Text style={styles.fieldLabel}>Y</Text>
-    <TextInput style={styles.fieldInput} value={editY} accessibilityLabel="Source Y" onChangeText={setEditY} />
+    <TextInput style={styles.fieldInput} value={editY} accessibilityLabel={t('Source Y')} onChangeText={setEditY} />
   </View>
   <View style={[styles.fieldGroup, styles.fieldGroupFull]}>
     <Text style={styles.fieldLabel}>G</Text>
-    <TextInput style={styles.fieldInput} value={editG} accessibilityLabel="Source G motion" onChangeText={setEditG} />
+    <TextInput style={styles.fieldInput} value={editG} accessibilityLabel={t('Source G motion')} onChangeText={setEditG} />
   </View>
   <View style={styles.fieldGroup}>
     <Text style={styles.fieldLabel}>I</Text>
-    <TextInput style={styles.fieldInput} value={editI} accessibilityLabel="Source I" onChangeText={setEditI} />
+    <TextInput style={styles.fieldInput} value={editI} accessibilityLabel={t('Source I')} onChangeText={setEditI} />
   </View>
   <View style={styles.fieldGroup}>
     <Text style={styles.fieldLabel}>J</Text>
-    <TextInput style={styles.fieldInput} value={editJ} accessibilityLabel="Source J" onChangeText={setEditJ} />
+    <TextInput style={styles.fieldInput} value={editJ} accessibilityLabel={t('Source J')} onChangeText={setEditJ} />
   </View>
 </View>
 
@@ -765,8 +767,8 @@ return (
   onPress={() => {
     if (!canEdit) {
   Alert.alert(
-    'Account required',
-    'Please create an account to use production editing features.'
+    t('Account required'),
+    t('Please create an account to use production editing features.')
   );
   return;
 }
@@ -817,7 +819,7 @@ if (!await authorizeExport()) return;
         await FileSystem.writeAsStringAsync(fileUri, (hasUtf8Bom ? '\uFEFF' : '') + content);
         await Sharing.shareAsync(fileUri);
       }
-    } catch (err) { console.error('Export failed:', err); alert('Export failed'); }
+    } catch (err) { console.error('Export failed:', err); alert(t('Export failed')); }
   }}
 >
   <Ionicons name="share-outline" size={23} color="#64B5FF" />

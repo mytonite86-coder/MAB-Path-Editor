@@ -1,4 +1,5 @@
 import { identifyInspectionDialect, phoenixSource } from './geometryInspection.ts';
+import { displayNumber, translate, type Language } from './localization.ts';
 import type { EducationalOptions, EducationalResult } from './educationalChecks.ts';
 
 export type CheckerUnit = 'mm' | 'in';
@@ -8,8 +9,9 @@ export type ContourInput = {
 };
 
 export function decimal(text: string) {
-  return /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/.test(text.trim()) && Number.isFinite(Number(text))
-    ? Number(text) : undefined;
+  const normalized = text.trim().replace(',', '.');
+  return /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/.test(normalized) && Number.isFinite(Number(normalized))
+    ? Number(normalized) : undefined;
 }
 
 export function sourceLine(text: string, count: number) {
@@ -95,23 +97,22 @@ export function warningLines(results: readonly EducationalResult[]) {
     result.sourceLines.map(line => line - 1)));
 }
 
-const readable = (value: number) => new Intl.NumberFormat('en-US', { maximumSignificantDigits: 5 }).format(value);
-
-export function formatFinding(result: EducationalResult, unit: CheckerUnit) {
+export function formatFinding(result: EducationalResult, unit: CheckerUnit, language: Language = 'en') {
+  const t = (message: string) => translate(language, message);
   const format = (value: number, kind: 'mm' | 'deg' | 'ratio' | 'line') =>
-    readable(kind === 'mm' && unit === 'in' ? value / 25.4 : value);
+    displayNumber(language, kind === 'mm' && unit === 'in' ? value / 25.4 : value);
   const measurement = result.measured;
   const threshold = result.threshold;
   const label = (kind: 'mm' | 'deg' | 'ratio' | 'line') =>
-    ({ mm: unit, deg: '°', ratio: 'ratio', line: 'line' })[kind];
-  const measured = measurement ? 'Measured ' + format(measurement.value, measurement.unit)
+    ({ mm: unit, deg: '°', ratio: t('ratio'), line: t('line') })[kind];
+  const measured = measurement ? t('Measured') + ' ' + format(measurement.value, measurement.unit)
     + (measurement.uncertainty > 0 ? ' ± ' + format(measurement.uncertainty, measurement.unit) : '')
     + ' ' + label(measurement.unit) : undefined;
   const limits = threshold ? [
-    threshold.min === undefined ? undefined : 'minimum ' + format(threshold.min, threshold.unit),
-    threshold.max === undefined ? undefined : 'maximum ' + format(threshold.max, threshold.unit),
+    threshold.min === undefined ? undefined : t('minimum') + ' ' + format(threshold.min, threshold.unit),
+    threshold.max === undefined ? undefined : t('maximum') + ' ' + format(threshold.max, threshold.unit),
   ].filter(Boolean).join(', ') : '';
-  return [measured, threshold && limits ? 'Threshold ' + limits + ' ' + label(threshold.unit) : undefined]
+  return [measured, threshold && limits ? t('Threshold') + ' ' + limits + ' ' + label(threshold.unit) : undefined]
     .filter(Boolean).join(' · ');
 }
 

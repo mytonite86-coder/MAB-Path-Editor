@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Pressable, StyleSheet, View } from 'react-native';
+import { Text, TextInput, useLanguage } from '../context/LanguageContext';
 
 import { checkEducationalRules, type EducationalOptions, type EducationalResult } from '../utils/educationalChecks';
 import { identifyInspectionDialect, inspectToolpath, type InspectionOptions } from '../utils/geometryInspection';
@@ -35,6 +36,7 @@ function Button({ label, onPress, selected, disabled }: {
 }
 
 export default function EducationalChecker({ lines, findings, onFindings, onSelectLine }: Props) {
+  const { language, t } = useLanguage();
   const [open, setOpen] = useState(false);
   const [advanced, setAdvanced] = useState(false);
   const [unit, setUnit] = useState<CheckerUnit>('in');
@@ -178,19 +180,19 @@ export default function EducationalChecker({ lines, findings, onFindings, onSele
         <Button label="Geometry only / other process" selected={!hypertherm} onPress={() => { invalidate(); setHypertherm(false); }} />
       </View>
       {hypertherm && <Text style={styles.copy}>For the conventional Hypertherm hole process, compare holes under 1 inch with 60% of the applicable chart feed. For True Hole or other specialized recipes, select geometry only and use the matching process chart.</Text>}
-      {phoenixThickness && <Text style={styles.copy}>Phoenix cut-chart selection declares {phoenixThickness.value} {phoenixThickness.unit} plate. {has('thickness') ? 'Manual thickness override is in use.' : 'Using declared thickness unless overridden.'}</Text>}
-      {setup && <Text style={styles.copy}>{declared ? 'File declares HPR: ' + declared.amps + ' A, ' + declared.gas + ', ' + declared.thickness + ' ' + declared.unit + ' thick. ' + (has('thickness') ? 'Manual thickness override is in use.' : 'Using declared thickness unless overridden.') : setup.mixed ? 'Multiple HPR setup annotations; confirm the thickness manually.' : 'HPR process marker detected; no uniform thickness annotation recognized.'}</Text>}
+      {phoenixThickness && <Text style={styles.copy}>{t('Phoenix cut-chart selection declares {0} {1} plate.', phoenixThickness.value, phoenixThickness.unit)} {t(has('thickness') ? 'Manual thickness override is in use.' : 'Using declared thickness unless overridden.')}</Text>}
+      {setup && <Text style={styles.copy}>{declared ? t('File declares HPR: {0} A, {1}, {2} {3} thick.', declared.amps, declared.gas, declared.thickness, declared.unit) + ' ' + t(has('thickness') ? 'Manual thickness override is in use.' : 'Using declared thickness unless overridden.') : setup.mixed ? 'Multiple HPR setup annotations; confirm the thickness manually.' : 'HPR process marker detected; no uniform thickness annotation recognized.'}</Text>}
       <View style={styles.row}>
-        {hypertherm && field('chartFeed', 'Applicable chart feed (' + unit + '/min)', true)}
+        {hypertherm && field('chartFeed', t('Applicable chart feed ({0}/min)', unit), true)}
       </View>
       <View style={styles.row}>
-        {field('thickness', 'Plate thickness (' + unit + ')', true)}
-        {field('kerf', 'Manual kerf override (' + unit + ')', true)}
+        {field('thickness', t('Plate thickness ({0})', unit), true)}
+        {field('kerf', t('Manual kerf override ({0})', unit), true)}
       </View>
       <Text style={styles.copy}>
-        {thickness !== undefined && thickness > 0 ? 'Classroom kerf estimate ' + Number((thickness / 8).toPrecision(4)) + ' ' + unit + '. ' : ''}
-        {kerf !== undefined && kerf > 0 ? 'Measured override ' + kerf + ' ' + unit + '. ' : ''}
-        Spacing uses the override only for a confirmed facing pair. The estimate is for instruction.
+        {thickness !== undefined && thickness > 0 ? t('Classroom kerf estimate {0} {1}.', Number((thickness / 8).toPrecision(4)), unit) + ' ' : ''}
+        {kerf !== undefined && kerf > 0 ? t('Measured override {0} {1}.', kerf, unit) + ' ' : ''}
+        {t('Spacing uses the override only for a confirmed facing pair. The estimate is for instruction.')}
       </Text>
       <Text style={styles.copy}>Programmed geometry reference</Text>
       <View style={styles.row}>
@@ -205,16 +207,16 @@ export default function EducationalChecker({ lines, findings, onFindings, onSele
       {advanced && <>
         {phoenixSetup && (phoenixSetup.declarations.length > 0 || phoenixSetup.kerfs.length > 0 || phoenixSetup.feeds.length > 0) && <>
           <Text style={styles.subheading}>Program-declared Phoenix settings</Text>
-          {phoenixSetup.declarations.map((item, index) => <Text key={'process-' + index} style={styles.copy}>Line {item.line}: {item.label} (V{item.variable}) = {item.value}</Text>)}
-          {phoenixSetup.kerfs.map(item => <Text key={'kerf-' + item.line} style={styles.copy}>Line {item.line}: programmed kerf {item.value} {item.unit}</Text>)}
-          {phoenixSetup.feeds.map(item => <Text key={'feed-' + item.line} style={styles.copy}>Line {item.line}: programmed feed {item.value} {item.unit}/min</Text>)}
+          {phoenixSetup.declarations.map((item, index) => <Text key={'process-' + index} style={styles.copy}>{t('Line {0}: {1} (V{2}) = {3}', item.line, t(item.label), item.variable, item.value)}</Text>)}
+          {phoenixSetup.kerfs.map(item => <Text key={'kerf-' + item.line} style={styles.copy}>{t('Line {0}: programmed kerf {1} {2}', item.line, item.value, item.unit)}</Text>)}
+          {phoenixSetup.feeds.map(item => <Text key={'feed-' + item.line} style={styles.copy}>{t('Line {0}: programmed feed {1} {2}/min', item.line, item.value, item.unit)}</Text>)}
         </>}
         <Text style={styles.subheading}>Optional process limits</Text>
         <View style={styles.row}>
-          {field('lead', 'Minimum lead-in (' + unit + ')', true)}
+          {field('lead', t('Minimum lead-in ({0})', unit), true)}
           {field('angle', 'Maximum lead-in angle (degrees)', true)}
-          {field('overburnMin', 'Minimum signed overburn (' + unit + ')')}
-          {field('overburnMax', 'Maximum signed overburn (' + unit + ')')}
+          {field('overburnMin', t('Minimum signed overburn ({0})', unit))}
+          {field('overburnMax', t('Maximum signed overburn ({0})', unit))}
         </View>
         {reference === 'centerline' && <>
           <Text style={styles.copy}>Verified parallel facing pair only. Enter each exterior start line if both edges use the same measured kerf.</Text>
@@ -235,10 +237,10 @@ export default function EducationalChecker({ lines, findings, onFindings, onSele
           <Button label="Save contour evidence" onPress={addContour} />
         </View>
         {rows.map(row => <View key={row.start} style={styles.row}>
-          <Text style={styles.copy}>Line {row.start + 1} · {row.intent === 'rip' ? 'Intentional rip cut' : 'Intended closed'}
-            {row.boundary ? ', boundary ' + (row.boundary[0] + 1) + '–' + (row.boundary[1] + 1) : ''}
-            {row.pierce ? ', pierce confirmed' : ''}{row.off !== undefined ? ', torch-off after ' + (row.off + 1) : ''}</Text>
-          <Button label={'Remove evidence for line ' + (row.start + 1)} onPress={() => {
+          <Text style={styles.copy}>{t('Line {0} · {1}', row.start + 1, t(row.intent === 'rip' ? 'Intentional rip cut' : 'Intended closed'))}
+            {row.boundary ? t(', boundary {0}–{1}', row.boundary[0] + 1, row.boundary[1] + 1) : ''}
+            {row.pierce ? t(', pierce confirmed') : ''}{row.off !== undefined ? t(', torch-off after {0}', row.off + 1) : ''}</Text>
+          <Button label={t('Remove evidence for line {0}', row.start + 1)} onPress={() => {
             invalidate(); setRows(previous => previous.filter(evidence => evidence.start !== row.start));
           }} />
         </View>)}
@@ -250,7 +252,7 @@ export default function EducationalChecker({ lines, findings, onFindings, onSele
       {error ? <Text accessibilityRole="alert" style={styles.warning}>{error}</Text> : null}
       {findings ? <>
         <Text accessibilityLiveRegion="polite" style={styles.subheading}>
-          {findings.filter(r => r.status === 'PASS').length} PASS · {findings.filter(r => r.status === 'FLAG').length} FLAG · {findings.filter(r => r.status === 'UNVERIFIABLE').length} UNVERIFIABLE
+          {t('{0} PASS · {1} FLAG · {2} UNVERIFIABLE', findings.filter(r => r.status === 'PASS').length, findings.filter(r => r.status === 'FLAG').length, findings.filter(r => r.status === 'UNVERIFIABLE').length)}
         </Text>
         <View style={styles.row}>
           {(['all', 'PASS', 'FLAG', 'UNVERIFIABLE'] as const).map(status => <Button key={status}
@@ -258,14 +260,14 @@ export default function EducationalChecker({ lines, findings, onFindings, onSele
         </View>
         {visible.length === 0 && <Text style={styles.copy}>No findings in this view.</Text>}
         {visible.map((result, index) => {
-          const measurement = formatFinding(result, unit);
+          const measurement = formatFinding(result, unit, language);
           return <View key={index} style={[styles.result, result.status === 'FLAG' && styles.flag]}>
-            <Text style={[styles.subheading, result.status === 'FLAG' && styles.warning]}>{result.status} · {names[result.rule]}</Text>
+            <Text style={[styles.subheading, result.status === 'FLAG' && styles.warning]}>{t(result.status)} · {t(names[result.rule])}</Text>
             {measurement ? <Text style={styles.copy}>{measurement}</Text> : null}
             <Text style={styles.copy}>{result.explanation}</Text>
             <Text style={styles.copy}>{result.suggestedCorrection}</Text>
             {!!result.sourceLines.length && <View style={styles.row}>
-              {result.sourceLines.map(number => <Button key={number} label={'Go to line ' + number} onPress={() => onSelectLine(number - 1)} />)}
+              {result.sourceLines.map(number => <Button key={number} label={t('Go to line {0}', number)} onPress={() => onSelectLine(number - 1)} />)}
             </View>}
           </View>;
         })}

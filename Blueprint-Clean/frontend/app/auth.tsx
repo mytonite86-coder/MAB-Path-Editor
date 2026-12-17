@@ -1,8 +1,6 @@
 import React, { useState } from 'react';
 import {
   View,
-  Text,
-  TextInput,
   TouchableOpacity,
   StyleSheet,
   KeyboardAvoidingView,
@@ -10,12 +8,14 @@ import {
   Alert,
   ScrollView,
 } from 'react-native';
+import { Text, TextInput, useLanguage, LanguageSelector } from '../context/LanguageContext';
 import { useRouter } from 'expo-router';
 import { useAuth } from '../context/AuthContext';
 import ClassroomSignIn from '../components/ClassroomSignIn';
 import { Ionicons } from '@expo/vector-icons';
 
 export default function Auth() {
+  const { t } = useLanguage();
   const [isLogin, setIsLogin] = useState(true);
   const [email, setEmail] = useState('');
   const [username, setUsername] = useState('');
@@ -26,7 +26,7 @@ export default function Auth() {
 
   const handleSubmit = async () => {
     if (!email || !password || (!isLogin && !username)) {
-      Alert.alert('Error', 'Please fill in all fields');
+      Alert.alert(t('Error'), t('Please fill in all fields'));
       return;
     }
 
@@ -39,7 +39,7 @@ export default function Auth() {
       }
       router.replace('/path');
     } catch (error: any) {
-      Alert.alert('Error', error.message || 'Authentication failed');
+      Alert.alert(t('Error'), t(error.message || 'Authentication failed'));
     } finally {
       setLoading(false);
     }
@@ -59,6 +59,7 @@ export default function Auth() {
           <Text style={styles.subtitle} testID="auth-subtitle">Mobile G-Code Editing for CNC Operators</Text>
         </View>
 
+        <LanguageSelector />
         <ClassroomSignIn onActivated={() => router.replace('/path')} />
         <View style={styles.formContainer} testID="auth-form-container">
           <TextInput
