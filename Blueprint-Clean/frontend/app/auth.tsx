@@ -12,6 +12,7 @@ import {
 } from 'react-native';
 import { useRouter } from 'expo-router';
 import { useAuth } from '../context/AuthContext';
+import ClassroomSignIn from '../components/ClassroomSignIn';
 import { Ionicons } from '@expo/vector-icons';
 
 export default function Auth() {
@@ -58,6 +59,7 @@ export default function Auth() {
           <Text style={styles.subtitle} testID="auth-subtitle">Mobile G-Code Editing for CNC Operators</Text>
         </View>
 
+        <ClassroomSignIn onActivated={() => router.replace('/path')} />
         <View style={styles.formContainer} testID="auth-form-container">
           <TextInput
             style={styles.input}
