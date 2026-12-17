@@ -1,0 +1,37 @@
+name: MAB language verification
+on:
+  push:
+    branches: [verification/mab-localization]
+permissions:
+  contents: read
+jobs:
+  frontend:
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: Blueprint-Clean/frontend
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - run: node --test tests/*.test.ts
+      - run: npx --no-install tsc --noEmit
+      - name: Build static web app for isolated browser smoke
+        env:
+          EXPO_NO_TELEMETRY: 1
+        run: npm run build:web:production -- --output-dir "$RUNNER_TEMP/mab-site/MAB-Path-Editor"
+      - name: Checker, classroom and language Chromium smoke (desktop and narrow)
+        run: |
+          npm install --prefix "$RUNNER_TEMP/mab-browser" --no-save playwright@1.58.2
+          "$RUNNER_TEMP/mab-browser/node_modules/.bin/playwright" install --with-deps chromium
+          python3 -m http.server 4173 --bind 127.0.0.1 --directory "$RUNNER_TEMP/mab-site" &
+          trap 'kill $!' EXIT
+          curl --retry 10 --retry-connrefused -fsS http://127.0.0.1:4173/MAB-Path-Editor/ -o /dev/null
+          PLAYWRIGHT_MODULE="$RUNNER_TEMP/mab-browser/node_modules/playwright" node tests/checker.browser.mjs
+          PLAYWRIGHT_MODULE="$RUNNER_TEMP/mab-browser/node_modules/playwright" node tests/classroom.browser.mjs
+          PLAYWRIGHT_MODULE="$RUNNER_TEMP/mab-browser/node_modules/playwright" node tests/localization.browser.mjs
+
