@@ -49,7 +49,7 @@ export default function InsertMotionDialog({ document, after, onCancel, onApply 
       {gate !== '' && <Text accessibilityRole="alert" style={s.warning}>{gate}</Text>}
       {choices.map(([value, label]) => <TouchableOpacity key={value} accessibilityRole="radio" accessibilityState={{ checked: kind === value }} style={s.button} onPress={() => { setKind(value); setReview(null); setError(''); }}><Text style={s.text}>{kind === value ? '● ' : '○ '}{t(label)}</Text></TouchableOpacity>)}
       {lead ? <Text accessibilityRole="alert" style={s.warning}>Unsupported until a verified controller profile is available.</Text> : <>
-        <Text style={s.text}>Enter endpoint{arc ? ' and center' : ''} as absolute coordinates in the displayed work frame. The generated words use the program’s declared modes. Feed is inherited; process remains off.</Text>
+        <Text style={s.text}>{t(arc ? 'Enter endpoint and center as absolute coordinates in the displayed work frame. The generated words use the program’s declared modes. Feed is inherited; process remains off.' : 'Enter endpoint as absolute coordinates in the displayed work frame. The generated words use the program’s declared modes. Feed is inherited; process remains off.')}</Text>
         {(['endX', 'endY', ...(arc ? ['centerX', 'centerY'] : [])] as (keyof typeof fields)[]).map(key => <View key={key}>
           <Text style={s.text}>{labels[key]}</Text><TextInput accessibilityLabel={`Insert ${key}`} style={s.input} value={fields[key]} onChangeText={value => { setFields({ ...fields, [key]: value }); setReview(null); setError(''); }} />
         </View>)}
@@ -58,14 +58,14 @@ export default function InsertMotionDialog({ document, after, onCancel, onApply 
       {error !== '' && <Text accessibilityRole="alert" style={s.warning}>{error}</Text>}
       {currentReview && review && <>
         <NativeText style={s.text}>{review.plan.generated}</NativeText>
-        <Text style={s.text}>Start X {review.plan.context.start.x} Y {review.plan.context.start.y}; end X {fields.endX} Y {fields.endY}. Start is the selected boundary; edit the preceding endpoint to change it.</Text>
+        <Text style={s.text}>{t('Start X {0} Y {1}; end X {2} Y {3}. Start is the selected boundary; edit the preceding endpoint to change it.', review.plan.context.start.x, review.plan.context.start.y, fields.endX, fields.endY)}</Text>
         <Text style={s.text}>Blue: candidate. Dot: start. Orange dashed: changed connecting rapid. +X right, +Y up.</Text>
         <Svg width={280} height={180} accessibilityLabel="Candidate movement preview">
           <Polyline points={points.map(point => { const p = fit.project(point); return `${p.x},${p.y}`; }).join(' ')} stroke="#35D0E5" strokeWidth={2} fill="none" />
           {points.length > 0 && <Circle cx={fit.project(points[0]).x} cy={fit.project(points[0]).y} r={4} fill="#FFF" />}
           {rejoin && points.length > 0 && <Line x1={fit.project(points[points.length - 1]).x} y1={fit.project(points[points.length - 1]).y} x2={fit.project(rejoin).x} y2={fit.project(rejoin).y} stroke="#FF9F0A" strokeWidth={2} strokeDasharray="5 4" />}
         </Svg>
-        <Text style={s.warning}>{review.plan.downstream} Preview is not controller or machine clearance verification.</Text>
+        <Text style={s.warning}>{review.plan.downstream} {t('Preview is not controller or machine clearance verification.')}</Text>
         <TouchableOpacity accessibilityRole="button" style={s.button} onPress={() => { try { const next = candidate(); onApply(next.document); } catch (e) { setError(message(e)); setReview(null); } }}><Text style={s.text}>Apply reviewed insertion</Text></TouchableOpacity>
       </>}
       <TouchableOpacity accessibilityRole="button" style={s.button} onPress={onCancel}><Text style={s.text}>Cancel</Text></TouchableOpacity>

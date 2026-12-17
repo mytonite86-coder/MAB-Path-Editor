@@ -579,7 +579,7 @@ return (
       
   </ScrollView>
   <View style={styles.coordinateRow}>
-    <Text style={styles.coordinateText}>X {signed(preview.minX)} to {signed(preview.maxX)} | Y {signed(preview.minY)} to {signed(preview.maxY)}</Text>
+    <Text style={styles.coordinateText}>{t('X {0} to {1} | Y {2} to {3}', signed(preview.minX), signed(preview.maxX), signed(preview.minY), signed(preview.maxY))}</Text>
     <Text style={styles.coordinateText}>+X right, +Y up</Text>
   </View>
 </View>
@@ -645,10 +645,10 @@ return (
 
   {selectedLine !== null && <Text style={styles.panelText}>{coordinateDescription(fileContent, selectedLine)}</Text>}
   {measured ? <Text style={styles.panelText}>
-    Start X {signed(measured.start.x)}  Y {signed(measured.start.y)}{'\n'}
-    End X {signed(measured.end.x)}  Y {signed(measured.end.y)}{'\n'}
+    {t('Start X {0}  Y {1}', signed(measured.start.x), signed(measured.start.y))}{'\n'}
+    {t('End X {0}  Y {1}', signed(measured.end.x), signed(measured.end.y))}{'\n'}
     ΔX {signed(measured.dx)}  ΔY {signed(measured.dy)}{'\n'}
-    Endpoint distance {Number(measured.endpointDistance.toFixed(4))}{measured.mode === 'G02' || measured.mode === 'G03' ? ' (chord, not arc length)' : ''}
+    {t('Endpoint distance {0}', Number(measured.endpointDistance.toFixed(4)))}{measured.mode === 'G02' || measured.mode === 'G03' ? t(' (chord, not arc length)') : ''}
   </Text> : selectedLine !== null ? <Text style={styles.panelText}>No preview movement on this source line.</Text> : null}
   {selectedLine !== null && <View style={styles.moveNavigation}>
     <TouchableOpacity accessibilityRole="button" disabled={previousMove === undefined} onPress={() => previousMove !== undefined && selectSourceLine(previousMove)}><Text style={[styles.navigationText, previousMove === undefined && styles.disabledText]}>Previous move</Text></TouchableOpacity>
@@ -663,11 +663,11 @@ return (
   <Text style={styles.panelTitle}>Edit Line Values</Text>
 </View>
 {measurementDraft && <Text accessibilityLabel={t('Draft line measurements')} style={styles.panelText}>
-  Draft start X {measurementDraft.start.x} Y {measurementDraft.start.y}{'\n'}
-  Draft end X {measurementDraft.end.x} Y {measurementDraft.end.y}{'\n'}
-  Draft ΔX {measurementDraft.dx} ΔY {measurementDraft.dy}{'\n'}
-  Source after Apply: {measurementDraft.source}{'\n'}
-  Uses the displayed coordinate modes and preview assumptions, not verified machine position. Following movement may start at this new endpoint.
+  {t('Draft start X {0} Y {1}', measurementDraft.start.x, measurementDraft.start.y)}{'\n'}
+  {t('Draft end X {0} Y {1}', measurementDraft.end.x, measurementDraft.end.y)}{'\n'}
+  {t('Draft ΔX {0} ΔY {1}', measurementDraft.dx, measurementDraft.dy)}{'\n'}
+  {t('Source after Apply: {0}', measurementDraft.source)}{'\n'}
+  {t('Uses the displayed coordinate modes and preview assumptions, not verified machine position. Following movement may start at this new endpoint.')}
 </Text>}
 {measurementDraftError !== '' && <Text accessibilityRole="alert" style={styles.panelText}>{measurementDraftError}</Text>}
   
