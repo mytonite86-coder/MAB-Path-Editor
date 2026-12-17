@@ -10,8 +10,8 @@ export type InspectionOptions = {
   contourIntent?: Readonly<Partial<Record<number, 'closed' | 'rip'>>>;
   /** Optional independently known program start in the same frame as absolute XY. */
   initialPositionMm?: Point;
-  /** G70 and M21/M20 belong to this controller family only. */
-  dialect?: 'planar' | 'messer';
+  /** Auto recognizes the existing calibrated G70/G91/M86 profile. */
+  dialect?: 'auto' | 'planar' | 'messer';
 };
 
 export type InspectionIssue = { sourceLine: number; reason: string; scope: 'program' | 'rapid' };
@@ -38,8 +38,13 @@ function parseWords(executable: string) {
   return words;
 }
 
+export function identifyInspectionDialect(lines: readonly string[]): 'planar' | 'messer' {
+  const header = lines.map(line => executableCode(line).trim().toUpperCase()).filter(code => code && code !== '%').slice(0, 3);
+  return header.join(' ') === 'G70 G91 M86' ? 'messer' : 'planar';
+}
+
 function arcMove(
-  start: Point, end: Point, center: Point, clockwise: boolean, sourceLine: number,
+  start: Point, end: Point, center: Point, clockwise: boolean, sourceLine: number, radiusAllowance = 0,
 ): Move | undefined {
   const radius = Math.hypot(start.x - center.x, start.y - center.y);
   const endRadius = Math.hypot(end.x - center.x, end.y - center.y);
@@ -47,7 +52,8 @@ function arcMove(
     1, Math.abs(start.x), Math.abs(start.y), Math.abs(end.x), Math.abs(end.y),
     Math.abs(center.x), Math.abs(center.y), radius,
   );
-  if (!Number.isFinite(radius) || radius <= roundoff || Math.abs(radius - endRadius) > roundoff) {
+  const mismatch = Math.abs(radius - endRadius);
+  if (!Number.isFinite(radius) || radius <= Math.max(roundoff, radiusAllowance) || endRadius <= roundoff || mismatch > roundoff + radiusAllowance) {
     return undefined;
   }
   const angle = Math.atan2(start.y - center.y, start.x - center.x);
@@ -58,15 +64,21 @@ function arcMove(
   if (magnitude === 0) return undefined;
   return {
     start, end, sourceLine, lengthMm: radius * magnitude,
-    arc: { center, radius, angle, sweep: clockwise ? -magnitude : magnitude, roundoff },
+    arc: { center, radius, angle, sweep: clockwise ? -magnitude : magnitude, roundoff: roundoff + Math.max(mismatch, radiusAllowance) },
   };
 }
 
 /** Inspect programmed planar XY coordinates. Distances describe the commanded path. */
 export function inspectToolpath(lines: readonly string[], options: InspectionOptions = {}) {
-  const messer = options.dialect === 'messer';
+  const dialect = options.dialect === 'auto' ? identifyInspectionDialect(lines) : options.dialect ?? 'planar';
+  const messer = dialect === 'messer';
+  // The existing HPR/G70 fixture has inch cut vectors rounded to four decimal places.
+  // Bound possible radius disagreement from independent XY and IJ rounding.
+  // This is a geometric approximation bound, not a controller acceptance or cut tolerance.
+  const roundedHpr = messer && identifyInspectionDialect(lines) === 'messer' && lines.some(line => /\(SETTING HPR TO CUT\)/i.test(line));
+  const radiusAllowance = roundedHpr ? 3 * Math.SQRT2 * 0.00005 * MM_PER_INCH : 0;
   const paths: CutPath[] = [];
-  const moves: (Move & { rapid: boolean })[] = [];
+  const moves: (Move & { rapid: boolean; feedMmPerMin?: number })[] = [];
   const issues: InspectionIssue[] = [];
   let path: Move[] = [];
   let x = options.initialPositionMm?.x;
@@ -78,6 +90,8 @@ export function inspectToolpath(lines: readonly string[], options: InspectionOpt
   let ended = false;
   let cutting = false;
   let compensated = false;
+  let feedMmPerMin: number | undefined;
+  let feedModeKnown = messer;
 
   function finishPath() {
     if (!path.length) return;
@@ -104,7 +118,7 @@ export function inspectToolpath(lines: readonly string[], options: InspectionOpt
     const axes = words.has('X') || words.has('Y');
     const arcWords = words.has('I') || words.has('J');
     const permittedG = messer ? [0, 1, 2, 3, 4, 17, 40, 41, 70, 91, 91.1] :
-      [0, 1, 2, 3, 17, 20, 21, 40, 90, 91, 90.1, 91.1];
+      [0, 1, 2, 3, 17, 20, 21, 40, 90, 91, 90.1, 91.1, 94];
     const permittedM = messer ? [20, 21, 30, 86] : [2, 30];
 
     if (
@@ -126,7 +140,17 @@ export function inspectToolpath(lines: readonly string[], options: InspectionOpt
       break;
     }
 
-    if (unitModes.length) scale = unitModes[0] === 21 ? 1 : MM_PER_INCH;
+    if (unitModes.length) {
+      // A feed inherited across a unit-mode change is not assumed valid.
+      const nextScale = unitModes[0] === 21 ? 1 : MM_PER_INCH;
+      if (nextScale !== scale) feedMmPerMin = undefined;
+      scale = nextScale;
+    }
+    if (g.includes(94)) feedModeKnown = true;
+    if (words.has('F') && !g.includes(4)) {
+      const feed = value('F');
+      feedMmPerMin = feedModeKnown && scale !== undefined && feed !== undefined && feed > 0 ? feed * scale : undefined;
+    }
     if (positions.length) relative = positions[0] === 91;
     if (centers.length) centerAbsolute = centers[0] === 90.1;
     if (motions.length) mode = motions[0];
@@ -194,14 +218,14 @@ export function inspectToolpath(lines: readonly string[], options: InspectionOpt
       const j = (value('J') ?? 0) * scale;
       const center = centerAbsolute ? { x: i, y: j } : { x: start.x + i, y: start.y + j };
       if (Math.abs(center.x) <= MAX_COORDINATE_MM && Math.abs(center.y) <= MAX_COORDINATE_MM) {
-        move = arcMove(start, end, center, mode === 2, sourceLine);
+        move = arcMove(start, end, center, mode === 2, sourceLine, radiusAllowance);
       }
     }
     if (!move || !Number.isFinite(move.lengthMm)) {
       fail('Arc center or radius is unverified, or motion distance is outside the numeric range.');
       break;
     }
-    moves.push({ ...move, rapid: mode === 0 });
+    moves.push({ ...move, rapid: mode === 0, feedMmPerMin: mode === 0 ? undefined : feedMmPerMin });
     if (mode !== 0 && (!messer || cutting) && move.lengthMm > 0) path.push(move);
   }
 
@@ -217,9 +241,11 @@ export function inspectToolpath(lines: readonly string[], options: InspectionOpt
     status: !complete || !paths.length || results.spacingStatus === 'UNVERIFIABLE'
       ? 'UNVERIFIABLE' as const : 'MEASURED' as const,
     units: 'mm' as const,
+    dialect,
     reference: compensated ? 'programmed-with-controller-compensation' as const : 'programmed' as const,
     moves,
     issues,
     ...results,
   };
 }
+

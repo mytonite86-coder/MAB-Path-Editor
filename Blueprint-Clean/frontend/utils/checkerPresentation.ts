@@ -1,3 +1,4 @@
+import { identifyInspectionDialect } from './geometryInspection.ts';
 import type { EducationalOptions, EducationalResult } from './educationalChecks.ts';
 
 export type CheckerUnit = 'mm' | 'in';
@@ -28,6 +29,24 @@ export function contourOptions(rows: readonly ContourInput[]) {
   return { intent, contours };
 }
 
+/**
+ * Read explicit HPR setup annotations; a declared program setting is not a
+ * manufacturer chart value or a measured kerf. Mixed settings stay unconfirmed.
+ */
+export function readHprSetup(lines: readonly string[]) {
+  if (identifyInspectionDialect(lines) !== 'messer' || !lines.some(line => /\(SETTING HPR TO CUT\)/i.test(line))) return undefined;
+  const settings = lines.flatMap(line => {
+    const match = /^\s*\((\d+(?:\.\d+)?)\s*Amp\s+([A-Za-z0-9 /+-]+?)\s+(\d+(?:\.\d+)?)\s*(in|mm)\s+Thick\)\s*$/i.exec(line);
+    if (!match) return [];
+    const thickness = Number(match[3]), amps = Number(match[1]);
+    if (!(thickness > 0 && amps > 0)) return [];
+    return [{ amps, gas: match[2], thickness, unit: match[4].toLowerCase() as CheckerUnit }];
+  });
+  const first = settings[0];
+  const uniform = !!first && settings.every(setting => JSON.stringify(setting) === JSON.stringify(first));
+  return { settings: uniform ? first : undefined, mixed: settings.length > 0 && !uniform };
+}
+
 export function warningLines(results: readonly EducationalResult[]) {
   return new Set(results.filter(result => result.status === 'FLAG').flatMap(result =>
     result.sourceLines.map(line => line - 1)));
@@ -52,3 +71,4 @@ export function formatFinding(result: EducationalResult, unit: CheckerUnit) {
   return [measured, threshold && limits ? 'Threshold ' + limits + ' ' + label(threshold.unit) : undefined]
     .filter(Boolean).join(' · ');
 }
+

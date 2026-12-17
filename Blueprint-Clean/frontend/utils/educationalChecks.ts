@@ -1,5 +1,5 @@
-import { inspectToolpath, type InspectionOptions } from './geometryInspection.ts';
-import { inspectContours, measurePointToContour, type CutPath } from './inspectionGeometry.ts';
+import { identifyInspectionDialect, inspectToolpath, type InspectionOptions } from './geometryInspection.ts';
+import { inspectContours, measurePointToContour, type CutPath, type Move } from './inspectionGeometry.ts';
 import {
   circularDiameter, compare, leadJoinAngle, length, mm, pathLength, signedOverburn,
   type CheckStatus, type Length, type Measurement, type Threshold,
@@ -32,6 +32,8 @@ export type EducationalOptions = Readonly<{
     overburn?: { min?: Length; max?: Length };
     /** Only supply when the selected process specifies this check for the small-hole class. */
     smallHoleFeedRatio?: { min: number; max: number };
+    /** Conventional Hypertherm hole guidance; opt in only when this process applies. */
+    hyperthermHole?: { chartFeedMmPerMin?: number };
   }>;
 }>;
 
@@ -89,6 +91,23 @@ function verifiedRatio(value: { value: number; uncertainty: number } | undefined
   return { ...value, unit: 'ratio' };
 }
 
+/**
+ * Find a unique, numerically closed contour inside a known bounded cutting run.
+ * Do not guess if repeated closures, chains or partial lead-out segments are ambiguous.
+ */
+function uniqueClosedSpan(run: readonly Move[], roundoff: number): readonly [number, number] | undefined {
+  if (!run.length || run.length > 512) return undefined;
+  let found: readonly [number, number] | undefined;
+  for (let first = 0; first < run.length; first++) {
+    for (let last = first; last < run.length; last++) {
+      if (Math.hypot(run[first].start.x - run[last].end.x, run[first].start.y - run[last].end.y) > roundoff) continue;
+      if (found) return undefined;
+      found = [run[first].sourceLine, run[last].sourceLine];
+    }
+  }
+  return found;
+}
+
 /** Advisory checks on immutable input. Evidence supplies intent and process facts the file cannot establish. */
 export function checkEducationalRules(lines: readonly string[], options: EducationalOptions = {}): EducationalResult[] {
   const report = inspectToolpath(lines, options.geometry);
@@ -99,6 +118,7 @@ export function checkEducationalRules(lines: readonly string[], options: Educati
   const incomplete = report.issues.some(issue => issue.scope === 'program');
   const thickness = length(options.thickness);
   const finished = options.boundaryReference === 'finished';
+  const boundedDialect = report.dialect === 'messer' && identifyInspectionDialect(lines) === 'messer' && !incomplete;
 
   // Block 01 owns movement interpretation and contour topology. When a boundary
   // span is confirmed, derive closed geometry from that span instead of the full
@@ -106,12 +126,17 @@ export function checkEducationalRules(lines: readonly string[], options: Educati
   const cuttingMoves = report.moves.filter(move => !move.rapid && move.lengthMm > 0);
   let moveCursor = 0;
   const selected = report.contours.map(contour => {
-    const evidence = options.contours?.[contour.id];
+    const suppliedEvidence = options.contours?.[contour.id];
     const [start, end] = contour.sourceLines;
     while (moveCursor < cuttingMoves.length && cuttingMoves[moveCursor].sourceLine < start) moveCursor += 1;
     const begin = moveCursor;
     while (moveCursor < cuttingMoves.length && cuttingMoves[moveCursor].sourceLine <= end) moveCursor += 1;
     const run = cuttingMoves.slice(begin, moveCursor);
+    const inferredBoundary = boundedDialect &&
+      options.geometry?.contourIntent?.[contour.id] !== 'rip'
+      ? uniqueClosedSpan(run, contour.roundoffMm) : undefined;
+    const evidence = inferredBoundary && !suppliedEvidence?.boundary
+      ? { ...suppliedEvidence, boundary: inferredBoundary } : suppliedEvidence;
     const first = evidence?.boundary ? run.findIndex(move => move.sourceLine === evidence.boundary?.[0]) : 0;
     const last = evidence?.boundary ? run.findIndex(move => move.sourceLine === evidence.boundary?.[1]) : run.length - 1;
     const invalid = first < 0 || last < first;
@@ -119,7 +144,7 @@ export function checkEducationalRules(lines: readonly string[], options: Educati
       moves: invalid ? run : run.slice(first, last + 1),
       intent: options.geometry?.contourIntent?.[contour.id] ?? (evidence?.boundary ? 'closed' : undefined),
     };
-    return { evidence, path, run, first, last, invalid, runRoundoff: contour.roundoffMm };
+    return { evidence, path, run, first, last, invalid, inferred: !!inferredBoundary && !suppliedEvidence?.boundary, runRoundoff: contour.roundoffMm };
   });
   const useBoundarySpans = selected.some(item => item.evidence?.boundary !== undefined);
   const topology = useBoundarySpans
@@ -223,7 +248,7 @@ export function checkEducationalRules(lines: readonly string[], options: Educati
         suggestedCorrection: before ? 'No change needed.'
           : 'Confirm part ownership and schedule internal cuts before the exterior releases the part.',
       });
-      addCircularChecks(add, where, path, contour.roundoffMm, evidence, finished, thickness, options.process);
+      addCircularChecks(add, where, path, contour.roundoffMm, evidence, finished, thickness, options.process, run.slice(first, last + 1));
     }
 
     if (contour.classification === 'external-profile') {
@@ -285,6 +310,7 @@ type AddResult = (source: readonly number[], result: Finding) => void;
 function addCircularChecks(
   add: AddResult, where: readonly number[], path: CutPath, roundoff: number, evidence: ContourEvidence | undefined,
   finished: boolean, thickness: Measurement | undefined, process: EducationalOptions['process'],
+  boundaryMoves: readonly (Move & { feedMmPerMin?: number })[],
 ) {
   const programmed = circularDiameter(path.moves, roundoff);
   if (!programmed) return;
@@ -311,6 +337,32 @@ function addCircularChecks(
     suggestedCorrection: status === 'PASS' ? small ? 'Use the selected small-hole process.' : 'No change needed.'
       : 'Verify the finished hole diameter and thickness, then review the intended hole process.',
   });
+  // Manufacturer FAQ: the 60% recommendation applies to holes under 1 inch,
+  // not to all diameter/thickness small-hole classifications. Separate source rules.
+  if (process?.hyperthermHole && (!diameter || diameter.value - diameter.uncertainty < 25.4)) {
+    const chart = process.hyperthermHole.chartFeedMmPerMin;
+    const feeds = boundaryMoves.map(move => move.feedMmPerMin);
+    const confirmed = chart !== undefined && Number.isFinite(chart) && chart > 0 &&
+      feeds.length > 0 && feeds.every(feed => feed !== undefined && Number.isFinite(feed) && feed > 0);
+    const ratios = confirmed ? feeds.map(feed => feed! / chart!) : [];
+    const min = ratios.length ? Math.min(...ratios) : undefined;
+    const max = ratios.length ? Math.max(...ratios) : undefined;
+    const measured = min !== undefined && max !== undefined
+      ? verifiedRatio({ value: (min + max) / 2, uncertainty: (max - min) / 2 }) : undefined;
+    const applicable = diameter && diameter.value + diameter.uncertainty < 25.4;
+    const target: Threshold = { min: 0.6, max: 0.6, unit: 'ratio' };
+    const allAtTarget = ratios.length > 0 && ratios.every(ratio => Math.abs(ratio - 0.6) <= 1e-9);
+    const feedStatus: CheckStatus = !applicable || !confirmed ? 'UNVERIFIABLE' : allAtTarget ? 'PASS' : 'FLAG';
+    add(where, {
+      rule: 'small-hole-feed', status: feedStatus, measured, threshold: target,
+      explanation: feedStatus === 'PASS'
+        ? 'Programmed boundary feed matches the Hypertherm conventional-hole 60% chart-feed recommendation.'
+        : feedStatus === 'FLAG' ? 'Programmed boundary feed differs from the Hypertherm conventional-hole 60% chart-feed recommendation.'
+          : 'A finished diameter under one inch and the applicable chart feed and programmed feed are required.',
+      suggestedCorrection: feedStatus === 'PASS' ? 'No change needed.'
+        : 'Check the applicable Hypertherm cut chart and hole process. Specialized recipes may use different settings.',
+    });
+  }
   const feed = process?.smallHoleFeedRatio;
   if (feed && (small || (low !== undefined && high !== undefined && low < 1.5 && high >= 1))) {
     const measured = verifiedRatio(evidence?.programmedFeedRatio);
@@ -332,13 +384,13 @@ function addEntryExitChecks(
   add: AddResult, where: readonly number[],
   item: {
     evidence?: ContourEvidence; run: CutPath['moves']; first: number; last: number;
-    invalid: boolean; runRoundoff: number;
+    invalid: boolean; inferred?: boolean; runRoundoff: number;
   },
   contour: ReturnType<typeof inspectContours>['contours'][number], process: EducationalOptions['process'],
 ) {
-  const { evidence, run, first, last, invalid, runRoundoff } = item;
+  const { evidence, run, first, last, invalid, inferred, runRoundoff } = item;
   const span = !!evidence?.boundary && !invalid;
-  const confirmedLead = span && evidence.pierceAtRunStart;
+  const confirmedLead = span && (evidence.pierceAtRunStart || inferred);
   const lead = confirmedLead ? mm(pathLength(run.slice(0, first)), first === 0 ? 0 : runRoundoff) : undefined;
   const leadLimit = minimum(process?.minLeadLength);
   const leadStatus = lead ? process?.minLeadLength ? compare(lead, leadLimit) : 'PASS' : 'UNVERIFIABLE';
@@ -347,7 +399,7 @@ function addEntryExitChecks(
     explanation: !lead ? 'The pierce-to-boundary span is unverified.'
       : leadStatus === 'FLAG' ? 'The lead-in is shorter than the selected profile requires.'
         : leadStatus === 'UNVERIFIABLE' ? 'The lead-in was measured but the profile comparison is uncertain.'
-          : first === 0 ? 'The confirmed pierce is a direct entry at the contour start.'
+          : first === 0 ? 'The programmed entry is at the contour start.'
             : 'The connected programmed lead-in was measured.',
     suggestedCorrection: leadStatus === 'PASS' ? 'No change needed.'
       : 'Confirm the pierce and contour start, then adjust the lead-in to the selected profile if needed.',
@@ -388,3 +440,4 @@ function addEntryExitChecks(
       : 'Verify the first closure and torch-off location, then use the overburn range specified by the selected process.',
   });
 }
+

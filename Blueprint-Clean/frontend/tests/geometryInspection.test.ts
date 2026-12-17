@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { readFileSync } from 'node:fs';
 import { inspectToolpath } from '../utils/geometryInspection.ts';
 import { inspectContours } from '../utils/inspectionGeometry.ts';
 
@@ -128,4 +129,25 @@ test('does not claim ownership or positive spacing for crossing, touching or sel
     assert.equal(result.spacingStatus, 'UNVERIFIABLE');
     assert.deepEqual(result.spacing, []);
   }
+});
+
+
+test('auto-recognizes actual HPR nest and retains rounded arcs and modal cut feed', () => {
+  const lines = readFileSync(new URL('./fixtures/combined-nest.cnc.txt', import.meta.url), 'utf8').split(/\r?\n/);
+  const original = lines.join('\n');
+  const result = inspectToolpath(lines, { dialect: 'auto' });
+  assert.equal(result.dialect, 'messer');
+  assert.equal(result.issues.length, 0);
+  assert.equal(result.contours.length, 3);
+  assert.equal(result.moves.filter(move => !move.rapid).length, 69);
+  assert.equal(result.moves.filter(move => move.rapid).length, 6);
+  assert.ok(result.moves.filter(move => !move.rapid).every(move => move.feedMmPerMin === 190 * 25.4));
+  assert.ok(result.moves.some(move => move.arc && move.arc.roundoff > 0.001));
+  assert.equal(lines.join('\n'), original);
+
+  const broken = lines.map((line, index) => index === 18 ? line.replace('I5.6686', 'I1') : line);
+  const bad = inspectToolpath(broken, { dialect: 'auto' });
+  assert.equal(bad.status, 'UNVERIFIABLE');
+  assert.equal(bad.issues[0].sourceLine, 18);
+  assert.ok(bad.moves.every(move => move.sourceLine < 18));
 });
