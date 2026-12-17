@@ -275,7 +275,7 @@ export function inspectToolpath(lines: readonly string[], options: InspectionOpt
       const distance = word * scale!;
       return relative ? (current === undefined ? undefined : current + distance) : distance;
     };
-    if (phoenix && rotation !== 0 && !relative) { fail('Absolute motion with rotated Phoenix part is unverified.'); break; }
+    if (phoenix && (rotation !== 0 || partScale !== 1) && !relative) { fail('Absolute motion with transformed Phoenix part is unverified.'); break; }
     if (phoenix && relative && start) {
       const displacement = rotate((value('X') ?? 0) * scale * partScale, (value('Y') ?? 0) * scale * partScale);
       x = start.x + displacement.x; y = start.y + displacement.y;

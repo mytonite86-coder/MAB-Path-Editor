@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { readFileSync } from 'node:fs';
+import { URL } from 'node:url';
 import { inspectToolpath } from '../utils/geometryInspection.ts';
 import { inspectContours } from '../utils/inspectionGeometry.ts';
 
@@ -214,4 +215,10 @@ test('owner-confirmed HPR process switches preserve XY in the calibrated sequenc
   assert.equal(r.moves.length, 5);
   assert.equal(r.contours[0].closure, 'closed');
   assert.equal(inspectToolpath(lines.filter(line => !line.includes('SETTING HPR')), { dialect: 'auto' }).issues[0].scope, 'program');
+});
+
+test('Phoenix transformed absolute motion is not guessed', () => {
+  const r = inspectToolpath(['G99 X0.25 Y0 I0 J0', 'G20', 'G91', 'M07', 'G90', 'G01 X4', 'M08', 'M02'], { dialect: 'phoenix' });
+  assert.equal(r.status, 'UNVERIFIABLE');
+  assert.equal(r.moves.length, 0);
 });

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { readFileSync } from 'node:fs';
+import { URL } from 'node:url';
 import { readHprSetup, readPhoenixSetup } from '../utils/checkerPresentation.ts';
 import { checkEducationalRules, type EducationalOptions, type EducationalResult } from '../utils/educationalChecks.ts';
 import { compare, mm } from '../utils/educationalMeasurements.ts';
