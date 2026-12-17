@@ -1,0 +1,109 @@
+name: Stage 7 isolated backend readiness
+on:
+  push:
+    branches: [verification/stage7-storefront-fixtures]
+    paths: ['.github/workflows/stage7-isolated-backend-readiness.yml']
+permissions:
+  contents: read
+jobs:
+  readiness:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    services:
+      mongo:
+        image: mongo:8.0.40
+        ports: ['27017:27017']
+        options: >-
+          --health-cmd "mongosh --quiet --eval 'db.adminCommand({ping:1})'"
+          --health-interval 5s --health-timeout 5s --health-retries 12
+    env:
+      MONGO_URL: mongodb://127.0.0.1:27017
+      MAB_TEST_CLASSROOM_MONGO: mongodb://127.0.0.1:27017
+      DB_NAME: mab_stage7_fixture_only
+      JWT_SECRET: isolated-stage7-fixture-key
+      EMERGENT_LLM_KEY: fixture-only
+      STRIPE_API_KEY: fixture-only
+      STRIPE_WEBHOOK_SECRET: fixture-only
+      SIGNALDRIFT_URL: http://127.0.0.1:9
+      SIGNALDRIFT_INGEST_KEY: fixture-only
+      ALL_PRODUCTS_LIFETIME_PROMOTION_CODE_ID: fixture-only
+      SHOPIFY_SHOP_DOMAIN: vd1k2v-ew.myshopify.com
+      SHOPIFY_WEBHOOK_SECRET: isolated-stage7-fixture-webhook
+      MAB_CLASSROOM_EDUCATION_VARIANT_ID: '69031555039511'
+      MAB_CLASSROOM_EXPANSION_VARIANT_ID: '69031555072279'
+      MAB_CLASSROOM_CORPORATE_VARIANT_ID: '69031551697175'
+      MAB_CLASSROOM_CORPORATE_EXPANSION_VARIANT_ID: '69031555006743'
+      MAB_CLASSROOM_PROMOTION_ENABLED: 'false'
+    defaults:
+      run:
+        working-directory: candidate/Blueprint-Clean/backend
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 2a8e55e1ce2c7b4f2f307f4cd0a5c4ed6f8b2f0c
+          path: candidate
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install fixture dependencies
+        run: python -m pip install fastapi==0.110.1 'pydantic>=2.6.4' pymongo==4.5.0 motor==3.3.1 cryptography pytest mongomock-motor python-dotenv email-validator passlib bcrypt==4.1.3 python-jose stripe requests tzdata httpx==0.27.2
+      - name: Verify actual application startup, readiness, indexes and trial seat lifecycle
+        run: |
+          python - <<'PY'
+          import asyncio
+          import ipaddress
+          import os
+          import socket
+          from datetime import datetime, timedelta, timezone
+          from cryptography.fernet import Fernet
+          import httpx
+
+          def loopback_only(original):
+              def checked(self, address):
+                  if self.family in (socket.AF_INET, socket.AF_INET6):
+                      if not ipaddress.ip_address(address[0]).is_loopback:
+                          raise RuntimeError("Fixture attempted outbound network access")
+                  return original(self, address)
+              return checked
+          socket.socket.connect = loopback_only(socket.socket.connect)
+          socket.socket.connect_ex = loopback_only(socket.socket.connect_ex)
+          assert os.environ["MONGO_URL"] == "mongodb://127.0.0.1:27017"
+          assert os.environ["DB_NAME"] == "mab_stage7_fixture_only"
+          os.environ["MAB_ACTIVATION_ENCRYPTION_KEY"] = Fernet.generate_key().decode()
+          from server import app, db
+          from classroom_licenses import issue_classroom_license
+
+          async def verify():
+              await app.router.startup()
+              try:
+                  async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as api:
+                      health = await api.get("/api/health")
+                      assert health.status_code == 200, health.text
+                      ready = await api.get("/api/ready")
+                      assert ready.status_code == 200 and ready.json()["ready"], ready.text
+                      print("PASS: full app startup, health, and database readiness")
+                      ix = await db.classroom_licenses.index_information()
+                      assert any(i.get("unique") and i["key"] == [("code_hash", 1)] for i in ix.values()), ix
+                      for collection in ("activation_codes", "shopify_order_states", "shopify_fulfillments"):
+                          indexes = await db[collection].index_information()
+                          assert len(indexes) > 1, (collection, indexes)
+                      reset = await db.password_reset_limits.index_information()
+                      assert any(i.get("expireAfterSeconds") == 0 for i in reset.values()), reset
+                      print("PASS: classroom unique index, existing commerce indexes, password reset TTL")
+                      code = await issue_classroom_license(db.classroom_licenses, "readiness-fixture-pilot", 1,
+                          pilot_expires_at=datetime.now(timezone.utc) + timedelta(hours=1))
+                      challenge = await api.post("/api/classroom/challenge", json={"code": code, "seat": 1})
+                      assert challenge.status_code == 200
+                      key = challenge.json()["key"]
+                      assert (await api.post("/api/classroom/activate", json={"code": code, "key": key})).status_code == 200
+                      assert (await api.post("/api/classroom/validate", json={"key": key})).status_code == 200
+                      assert (await api.post("/api/classroom/release", json={"key": key})).status_code == 200
+                      assert (await api.post("/api/classroom/validate", json={"key": key})).status_code == 401
+                      print("PASS: actual application pilot activation, validation, sign-out and stale-seat denial")
+              finally:
+                  await app.router.shutdown()
+
+          asyncio.run(verify())
+          PY
