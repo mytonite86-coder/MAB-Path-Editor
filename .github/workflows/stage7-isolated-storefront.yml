@@ -1,0 +1,112 @@
+name: Stage 7 isolated storefront verification
+on:
+  push:
+    branches: [verification/stage7-storefront-fixtures]
+    paths: ['.github/workflows/stage7-isolated-storefront.yml']
+permissions:
+  contents: read
+jobs:
+  staging:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    services:
+      mongo:
+        image: mongo:8.0.40
+        ports: ['27017:27017']
+        options: >-
+          --health-cmd "mongosh --quiet --eval 'db.adminCommand({ping:1})'"
+          --health-interval 5s --health-timeout 5s --health-retries 12
+    env:
+      MONGO_URL: mongodb://127.0.0.1:27017
+      MAB_TEST_CLASSROOM_MONGO: mongodb://127.0.0.1:27017
+      DB_NAME: mab_stage7_fixture_only
+      JWT_SECRET: isolated-stage7-fixture-key
+      SHOPIFY_SHOP_DOMAIN: vd1k2v-ew.myshopify.com
+      SHOPIFY_WEBHOOK_SECRET: isolated-stage7-fixture-webhook
+      MAB_CLASSROOM_EDUCATION_VARIANT_ID: '69031555039511'
+      MAB_CLASSROOM_EXPANSION_VARIANT_ID: '69031555072279'
+      MAB_CLASSROOM_CORPORATE_VARIANT_ID: '69031551697175'
+      MAB_CLASSROOM_CORPORATE_EXPANSION_VARIANT_ID: '69031555006743'
+      MAB_CLASSROOM_PROMOTION_ENABLED: 'false'
+    defaults:
+      run:
+        working-directory: candidate/Blueprint-Clean/backend
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 2a8e55e1ce2c7b4f2f307f4cd0a5c4ed6f8b2f0c
+          path: candidate
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install fixture dependencies
+        run: python -m pip install fastapi==0.110.1 'pydantic>=2.6.4' pymongo==4.5.0 motor==3.3.1 cryptography pytest mongomock-motor python-dotenv email-validator passlib bcrypt==4.1.3 python-jose stripe requests tzdata httpx==0.27.2
+      - name: Run fail-fast staging fixtures with the verified variant mapping
+        run: |
+          python - <<'PY'
+          import ipaddress
+          import os
+          from pathlib import Path
+          import re
+          import socket
+          import pytest
+
+          env = os.environ
+          fixture = Path("tests/test_classroom_purchases.py")
+          source = fixture.read_text(encoding="utf-8")
+          variants = {
+              "91": env["MAB_CLASSROOM_EDUCATION_VARIANT_ID"],
+              "92": env["MAB_CLASSROOM_EXPANSION_VARIANT_ID"],
+              "94": env["MAB_CLASSROOM_CORPORATE_VARIANT_ID"],
+              "95": env["MAB_CLASSROOM_CORPORATE_EXPANSION_VARIANT_ID"],
+          }
+          assert len(set(variants.values())) == 4
+          assert "MAB_CLASSROOM_PROMOTION_VARIANT_ID" not in env
+          assert env["MAB_CLASSROOM_PROMOTION_ENABLED"] == "false"
+          assert "classroom-fixture.myshopify.com" in source
+          source = source.replace("classroom-fixture.myshopify.com", env["SHOPIFY_SHOP_DOMAIN"])
+          source = re.sub(r"\b(?:91|92|94|95)\b", lambda match: variants[match[0]], source)
+          source += """
+
+          @pytest.mark.anyio
+          async def test_configured_corporate_expansion_and_refund_replay(setup):
+              api, db, sent, _ = setup
+              corporate = int(os.environ["MAB_CLASSROOM_CORPORATE_VARIANT_ID"])
+              expansion = int(os.environ["MAB_CLASSROOM_CORPORATE_EXPANSION_VARIANT_ID"])
+              initial = order(212, variant=corporate, size=2, price="25.00")
+              assert (await paid(api, initial)).json()["seat_capacity"] == 2
+              code = sent[0][2]
+              key = await activate(api, code, 1)
+              reference = expansion_reference(SHOP, "212", BUYER)
+              extra = order(213, variant=expansion, size=2, price="25.00",
+                            note_attributes=[{"name": "mab_classroom_expansion", "value": reference}])
+              assert (await paid(api, {**extra, "note_attributes": []})).status_code == 409
+              assert (await paid(api, extra)).json()["seat_capacity"] == 4
+              assert (await paid(api, extra)).json()["status"] == "already_delivered"
+              receipt = refund(213, 950, 2, cents=2500)
+              for _ in range(2):
+                  result = await event(api, "refunds-create", "refunds/create", receipt)
+                  assert result.json()["status"] == "revoked", result.text
+              assert (await api.post("/classroom/validate", json={"key": key})).json()["capacity"] == 2
+              assert await db.licenses.count_documents({}) == 1
+          """
+          fixture.write_text(source, encoding="utf-8")
+
+          connect = socket.socket.connect
+          connect_ex = socket.socket.connect_ex
+          def loopback_only(original):
+              def checked(self, address):
+                  if self.family in (socket.AF_INET, socket.AF_INET6):
+                      if not ipaddress.ip_address(address[0]).is_loopback:
+                          raise RuntimeError("Fixture attempted outbound network access")
+                  return original(self, address)
+              return checked
+          socket.socket.connect = loopback_only(connect)
+          socket.socket.connect_ex = loopback_only(connect_ex)
+          raise SystemExit(pytest.main([
+              "-x", "-v", "tests/test_classroom_purchases.py",
+              "tests/test_individual_access.py", "tests/test_shared_svg_release.py",
+              "-k", "not test_authorized_promotion_is_lifetime_and_operator_pilot_is_time_limited",
+          ]))
+          PY
