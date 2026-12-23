@@ -83,6 +83,7 @@ async def setup(monkeypatch):
         "MAB_CLASSROOM_PROMOTION_ENABLED": "false",
         "MAB_CLASSROOM_CORPORATE_VARIANT_ID": "94",
         "MAB_CLASSROOM_CORPORATE_EXPANSION_VARIANT_ID": "95",
+        "MAB_CORPORATE_BUNDLE_VARIANT_ID": "96",
     }.items():
         monkeypatch.setenv(key, value)
     sent = []
@@ -213,7 +214,7 @@ async def test_exact_refunds_preserve_unrelated_capacity_and_revoke_sessions(set
     extra = order(102, variant=92, size=2,
                   note_attributes=[{"name": "mab_classroom_expansion", "value": reference}])
     assert (await paid(api, extra)).json()["seat_capacity"] == 5
-    assert (await paid(api, order(105, variant=94, size=1, price="25.00"))).status_code == 200
+    assert (await paid(api, order(105, variant=94, size=4, price="25.00"))).status_code == 200
     corporate_key = await activate(api, sent[2][2], 1)
     low = await activate(api, code, 1)
     high = await activate(api, code, 5)
@@ -238,3 +239,101 @@ async def test_education_approval_cannot_be_reused_or_changed(setup):
     assert (await paid(api, order(110, note_attributes=[token]))).status_code == 409
     assert (await paid(api, order(110, size=4, note_attributes=[token]))).status_code == 409
     assert len(sent) == 1
+
+
+@pytest.mark.anyio
+async def test_corporate_purchase_expansion_refund_and_seat_reuse_end_to_end(setup):
+    api, db, sent, _ = setup
+    order_id = 201
+    purchase = order(order_id, variant=94, size=4, price="25.00")
+    # No school approval, no subscription, and no license for unpaid or discounted orders.
+    assert not purchase["note_attributes"]
+    assert (await paid(api, {**purchase, "financial_status": "pending"})).json()["status"] == "ignored"
+    assert (await paid(api, order(order_id, variant=94, size=4, price="21.00"))).status_code == 409
+    assert (await event(api, "orders-paid", "orders/paid", purchase, signed=False)).status_code == 401
+    assert not sent
+    results = await asyncio.gather(*(paid(api, purchase) for _ in range(5)))
+    assert any(r.json().get("status") == "delivered" for r in results)
+    assert (await paid(api, purchase)).json()["status"] == "already_delivered"
+    assert len(sent) == 1
+    _, _, code, purchased, capacity, expiry = sent[0]
+    assert (purchased, capacity, expiry) == (4, 4, None)
+    assert await db.licenses.count_documents({}) == 1
+    keys = [await activate(api, code, seat) for seat in range(1, 5)]
+    duplicate = (await api.post("/classroom/challenge", json={"code": code, "seat": 2})).json()["key"]
+    assert (await api.post("/classroom/activate", json={"code": code, "key": duplicate})).status_code == 409
+    assert (await api.post("/classroom/challenge", json={"code": code, "seat": 5})).status_code == 401
+    assert (await api.post("/classroom/release", json={"key": keys[1]})).status_code == 200
+    replacement = await activate(api, code, 2)
+    assert (await api.post("/classroom/validate", json={"key": keys[1]})).status_code == 401
+    assert (await api.post("/classroom/validate", json={"key": replacement})).status_code == 200
+    reference = expansion_reference(SHOP, str(order_id), BUYER)
+    expansion = order(202, variant=95, size=2, price="25.00", note_attributes=[
+        {"name": "mab_classroom_expansion", "value": reference},
+    ])
+    assert (await paid(api, {**expansion, "note_attributes": []})).status_code == 409
+    assert (await paid(api, {**expansion, "email": "wrong@example.org"})).status_code == 409
+    assert (await paid(api, expansion)).json()["seat_capacity"] == 6
+    assert (await paid(api, expansion)).json()["status"] == "already_delivered"
+    assert len(sent) == 2 and sent[1][2:] == (None, 2, 6, None)
+    high = await activate(api, code, 6)
+    pilot = await issue_classroom_license(db.licenses, "unrelated-education-pilot", 2,
+        pilot_expires_at=datetime.now(timezone.utc) + timedelta(days=30))
+    pilot_key = await activate(api, pilot, 1)
+    receipt = refund(202, 920, 2, cents=2500)
+    for _ in range(2):
+        assert (await event(api, "refunds-create", "refunds/create", receipt)).json()["status"] == "revoked"
+    assert (await api.post("/classroom/validate", json={"key": high})).status_code == 401
+    assert (await api.post("/classroom/validate", json={"key": keys[0]})).json()["capacity"] == 4
+    assert (await api.post("/classroom/validate", json={"key": replacement})).status_code == 200
+    assert (await event(api, "refunds-create", "refunds/create", refund(order_id, 921, 4, cents=2500))).json()["status"] == "revoked"
+    for key in (keys[0], replacement, keys[2], keys[3]):
+        assert (await api.post("/classroom/validate", json={"key": key})).status_code == 401
+    assert (await api.post("/classroom/validate", json={"key": pilot_key})).status_code == 200
+    assert (await api.post("/classroom/challenge", json={"code": code, "seat": 1})).status_code == 401
+
+
+@pytest.mark.anyio
+async def test_four_seat_bundle_enforces_price_capacity_and_refunds(setup):
+    api, db, sent, _ = setup
+    for seats in (1, 2, 3):
+        assert (await paid(api, order(301, variant=94, size=seats, price="25.00"))).status_code == 409
+    for price in ("25.00", "75.00", "99.99"):
+        assert (await paid(api, order(301, variant=96, size=1, price=price))).status_code == 409
+    assert (await paid(api, order(301, variant=96, size=2501, price="100.00"))).status_code == 409
+    assert not sent
+    purchase = order(301, variant=96, size=2, price="100.00")
+    assert (await paid(api, purchase)).json()["seat_capacity"] == 8
+    assert (await paid(api, purchase)).json()["status"] == "already_delivered"
+    code = sent[0][2]
+    assert sent[0][3:] == (8, 8, None)
+    assert (await db.orders.find_one({"_id": purchase_key("shopify:" + SHOP, "301")}))["purchase"]["seats_per_item"] == 4
+    stable = await activate(api, code, 1)
+    highest = await activate(api, code, 8)
+    assert (await api.post("/classroom/challenge", json={"code": code, "seat": 9})).status_code == 401
+    # One refunded Shopify item means four seats, not one. A partial monetary refund must not revoke seats.
+    assert (await event(api, "refunds-create", "refunds/create", refund(301, 930, 1, cents=2500))).json()["status"] == "review_required"
+    assert (await api.post("/classroom/validate", json={"key": highest})).status_code == 200
+    receipt = refund(301, 931, 1, cents=10000)
+    for _ in range(2):
+        assert (await event(api, "refunds-create", "refunds/create", receipt)).json()["status"] == "revoked"
+    assert (await api.post("/classroom/validate", json={"key": highest})).status_code == 401
+    assert (await api.post("/classroom/validate", json={"key": stable})).json()["capacity"] == 4
+    assert (await event(api, "refunds-create", "refunds/create", refund(301, 932, 1, cents=10000))).json()["status"] == "revoked"
+    assert (await api.post("/classroom/validate", json={"key": stable})).status_code == 401
+
+
+@pytest.mark.anyio
+async def test_corporate_bundle_expansion_retains_same_license(setup):
+    api, db, sent, _ = setup
+    assert (await paid(api, order(401, variant=96, size=1, price="100.00"))).json()["seat_capacity"] == 4
+    code = sent[0][2]
+    assert sent[0][3:] == (4, 4, None)
+    ref = expansion_reference(SHOP, "401", BUYER)
+    extra = order(402, variant=95, size=1, price="25.00", note_attributes=[
+        {"name": "mab_classroom_expansion", "value": ref},
+    ])
+    assert (await paid(api, extra)).json()["seat_capacity"] == 5
+    assert sent[1][2:] == (None, 1, 5, None)
+    await activate(api, code, 5)
+    assert await db.licenses.count_documents({}) == 1
