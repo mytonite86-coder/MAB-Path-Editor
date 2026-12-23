@@ -13,7 +13,7 @@ export default function ClassroomSignIn({ onActivated }: { onActivated: () => vo
   const submit = async () => {
     const number = Number(seat);
     if (!/^\d+$/.test(seat.trim()) || !Number.isSafeInteger(number) || number < 1 || !code.trim()) {
-      setError('Enter the classroom code and a positive seat number.');
+      setError('Enter the license code and a positive seat number.');
       return;
     }
     setPending(true);
@@ -31,11 +31,11 @@ export default function ClassroomSignIn({ onActivated }: { onActivated: () => vo
   };
   return <View style={styles.panel}>
     <Pressable accessibilityRole="button" accessibilityState={{ expanded: open }} onPress={() => setOpen(!open)} style={styles.button}>
-      <Text style={styles.label}>Classroom seat</Text>
+      <Text style={styles.label}>Corporate / Classroom seat</Text>
     </Pressable>
     {open && <>
-      <Text style={styles.label}>Classroom license code</Text>
-      <TextInput accessibilityLabel="Classroom license code" style={styles.input} value={code} onChangeText={setCode}
+      <Text style={styles.label}>Multi-seat license code</Text>
+      <TextInput accessibilityLabel="Multi-seat license code" style={styles.input} value={code} onChangeText={setCode}
         maxLength={64} secureTextEntry autoCorrect={false} autoCapitalize="characters" />
       <Text style={styles.label}>Seat number</Text>
       <TextInput accessibilityLabel="Seat number" style={styles.input} value={seat} onChangeText={setSeat}

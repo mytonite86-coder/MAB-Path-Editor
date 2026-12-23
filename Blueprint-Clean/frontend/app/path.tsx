@@ -303,11 +303,11 @@ return (
     </View>
 
     {classroom.seat ? <View style={styles.panel}>
-      <Text style={styles.panelText}>{t('Classroom seat {0} of {1}', classroom.seat.seat, classroom.seat.capacity)}</Text>
+      <Text style={styles.panelText}>{t('Seat {0} of {1}', classroom.seat.seat, classroom.seat.capacity)}</Text>
       <TouchableOpacity accessibilityRole="button" style={styles.secondaryButton} onPress={() => void classroom.release()}>
-        <Text style={styles.primaryText}>{classroom.phase === 'releasing' ? 'Retry classroom sign-out' : 'Sign out of classroom seat'}</Text>
+        <Text style={styles.primaryText}>{classroom.phase === 'releasing' ? 'Retry seat sign-out' : 'Sign out of seat'}</Text>
       </TouchableOpacity>
-    </View> : !user && <ClassroomSignIn onActivated={() => {}} />}
+    </View> : <ClassroomSignIn onActivated={() => {}} />}
     {!!classroom.notice && <Text accessibilityRole="alert" style={styles.panelText}>{classroom.notice}</Text>}
     <View style={[styles.primaryActions, isCompact && styles.primaryActionsCompact]}>
       <View style={styles.primaryActionSlot}>

@@ -51,3 +51,4 @@ jobs:
             sleep 1
           done
           PLAYWRIGHT_MODULE="$RUNNER_TEMP/mab-browser/node_modules/playwright" node tests/operatorEditing.browser.mjs
+          PLAYWRIGHT_MODULE="$RUNNER_TEMP/mab-browser/node_modules/playwright" node tests/classroom.browser.mjs

@@ -258,15 +258,15 @@ def send_classroom_purchase_email(recipient, order_id, code, seats, capacity, ex
     message = EmailMessage()
     message["From"] = f"S&K Productions <{sender}>"
     message["To"] = _valid_email(recipient)
-    message["Subject"] = "Your M.A.B. classroom license"
+    message["Subject"] = "Your M.A.B. multi-seat license"
     if code is None:
-        body = f"Order {order_id} added {seats} seats. Capacity at fulfillment: {capacity}. Keep using your existing classroom code."
+        body = f"Order {order_id} added {seats} seats. Capacity at fulfillment: {capacity}. Keep using your existing multi-seat license code."
     else:
         expiry = f"Access ends {expires_at.isoformat()}." if expires_at else "This license has lifetime access."
         body = (
-            f"Order {order_id} activated {capacity} numbered classroom seats. {expiry}\n\n"
-            f"Classroom code: {code}\n"
-            "In M.A.B., choose Classroom seat, enter this code and select an available seat number."
+            f"Order {order_id} activated {capacity} numbered seats. {expiry}\n\n"
+            f"Multi-seat license code: {code}\n"
+            "In M.A.B., choose Corporate / Classroom seat, enter this code and select an available seat number."
         )
     message.set_content(body)
     return send_gmail_message(message, client_id, client_secret, refresh_token)
