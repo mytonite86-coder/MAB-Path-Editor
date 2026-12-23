@@ -28,6 +28,7 @@ import {
   interpretStructuredToolpath,
   reconstructProgramStructure,
   readSourceLineValues,
+  patchSourceLine,
   coordinateDescription,
   serializeTextDocument,
   type TextDocument,
@@ -41,6 +42,7 @@ import EducationalChecker from '../components/EducationalChecker';
 import type { EducationalResult } from '../utils/educationalChecks';
 import { warningLines } from '../utils/checkerPresentation';
 import { reviewMeasurementEdit } from '../utils/measurementEdit';
+import { deleteSourceLine, replaceSourceLine } from '../utils/sourceLineEdit';
 import { messerProgrammedNestProfile } from '../utils/messerProgrammedNest';
 import { rotateG91PartVectors, type QuarterTurn } from '../utils/quarterTurnG91';
 
@@ -114,7 +116,8 @@ const [sourceKind, setSourceKind] = useState<TextDocument['sourceKind']>('contro
 const [importedPreview, setImportedPreview] = useState<InterpretedPoint[]>([]);
 const [unsupportedEntities, setUnsupportedEntities] = useState<Record<string, number>>({});
 const [resolvedBlocks, setResolvedBlocks] = useState<string[]>([]);
-const [history, setHistory] = useState<TextDocument[]>([]);
+const [history, setHistory] = useState<{ document: TextDocument; selectedLine: number | null }[]>([]);
+const [rawEdit, setRawEdit] = useState<string | null>(null);
 const [fileName, setFileName] = useState('');
 const [importError, setImportError] = useState('');
 const [editError, setEditError] = useState('');
@@ -125,6 +128,7 @@ const currentDocument = (): TextDocument => ({
   lines: fileContent,
   endings: lineEndings,
   hasUtf8Bom,
+  sourceKind,
 });
 
 const [zoom, setZoom] = useState(1);
@@ -153,20 +157,42 @@ useEffect(() => () => {
   if (holdRepeatRef.current) clearInterval(holdRepeatRef.current);
 }, []);
 
-const selectSourceLine = (line: number) => {
-  const values = readSourceLineValues(fileContent[line] ?? '');
-  setEditError('');
+const loadLineSelection = (lines: readonly string[], line: number | null) => {
+  const values = readSourceLineValues(line === null ? '' : lines[line] ?? '');
+  setRawEdit(null);
   setSelectedLine(line);
   setEditG(values.G ?? '');
   setEditX(values.X ?? '');
   setEditY(values.Y ?? '');
   setEditI(values.I ?? '');
   setEditJ(values.J ?? '');
-  codeScrollRef.current?.scrollTo({
+  if (line !== null) codeScrollRef.current?.scrollTo({
     y: Math.max(0, line * 24 - 72),
     animated: true,
   });
 };
+const selectSourceLine = (line: number) => {
+  setEditError('');
+  loadLineSelection(fileContent, line);
+};
+const editingAllowed = () => {
+  if (!canEdit) {
+    Alert.alert(t('Account required'), t('Please create an account to use production editing features.'));
+    return false;
+  }
+  if (sourceKind === 'dxf') { setEditError('DXF is preview-only.'); return false; }
+  return true;
+};
+const applySourceDocument = (next: TextDocument, selection: number | null) => {
+  const before = currentDocument();
+  setHistory(previous => [...previous, { document: before, selectedLine }]);
+  documentRef.current = next;
+  setFileContent(next.lines); setLineEndings(next.endings); setHasUtf8Bom(next.hasUtf8Bom);
+  setCheckerRun(undefined);
+  setEditorMode('line'); setSelectedPartId(null); selectedPartRef.current = null;
+  loadLineSelection(next.lines, selection);
+};
+const reviewNotice = 'Edits are made at the operator’s own risk. Review all modified G-code against your controller and machine before running. Preview is not machine verification.';
 
 const programStructure = sourceKind === 'controller-text' && fileContent.length
   ? reconstructProgramStructure(fileContent, messerProgrammedNestProfile)
@@ -206,7 +232,7 @@ const rotateSelectedPart = (turn: QuarterTurn) => {
     if (checked.status !== 'verified' || checked.parts.length !== structure.parts.length) {
       throw new Error('Rotation would break verified part identity. Original CNC file was preserved.');
     }
-    setHistory(previous => [...previous, before]);
+    setHistory(previous => [...previous, { document: before, selectedLine }]);
     documentRef.current = next;
     setFileContent(next.lines);
     const hasFollowingPart = structure.parts.findIndex(candidate => candidate.id === partId) < structure.parts.length - 1;
@@ -293,6 +319,7 @@ return (
     setUnsupportedEntities(document.unsupportedEntities ?? {});
     setResolvedBlocks(document.resolvedBlocks ?? []);
     setHistory([]);
+    setRawEdit(null); setInsertionAfter(null);
     setSelectedLine(null);
     setEditorMode('line');
     setSelectedPartId(null); selectedPartRef.current = null;
@@ -644,6 +671,36 @@ return (
   </ScrollView>}
 
   {selectedLine !== null && <Text style={styles.panelText}>{coordinateDescription(fileContent, selectedLine)}</Text>}
+  {selectedLine !== null && sourceKind !== 'dxf' && <>
+    <View style={styles.editActions}>
+      <TouchableOpacity accessibilityRole="button" style={styles.toolButton} onPress={() => {
+        if (editingAllowed()) { setRawEdit(fileContent[selectedLine]); setEditError(''); }
+      }}><Text style={styles.toolButtonText}>Edit source line</Text></TouchableOpacity>
+      <TouchableOpacity accessibilityRole="button" accessibilityLabel={t('Delete Line')} style={[styles.toolButton, { borderColor: '#E51F2D' }]} onPress={() => {
+        if (!editingAllowed()) return;
+        const next = deleteSourceLine(currentDocument(), selectedLine);
+        applySourceDocument(next, next.lines.length ? Math.min(selectedLine, next.lines.length - 1) : null);
+        setEditError(reviewNotice);
+      }}><Ionicons name="trash-outline" size={20} color="#FFB8BC" /><Text style={styles.toolButtonText}>Delete Line</Text></TouchableOpacity>
+    </View>
+    {rawEdit !== null && <>
+      <TextInput accessibilityLabel="Source G-code line" style={styles.fieldInput} value={rawEdit} onChangeText={setRawEdit} autoCapitalize="none" autoCorrect={false} />
+      <Text style={styles.panelText}>{reviewNotice}</Text>
+      <View style={styles.editActions}>
+        <TouchableOpacity accessibilityRole="button" style={styles.toolButton} onPress={() => {
+          if (!editingAllowed()) return;
+          try {
+            const next = replaceSourceLine(currentDocument(), selectedLine, rawEdit);
+            if (rawEdit !== fileContent[selectedLine]) applySourceDocument(next, selectedLine);
+            else setRawEdit(null);
+            setEditError(reviewNotice);
+          } catch (error) { setEditError(error instanceof Error ? error.message : 'Edit could not be validated.'); }
+        }}><Text style={styles.toolButtonText}>Apply source line</Text></TouchableOpacity>
+        <TouchableOpacity accessibilityRole="button" style={styles.toolButton} onPress={() => setRawEdit(null)}><Text style={styles.toolButtonText}>Cancel</Text></TouchableOpacity>
+      </View>
+    </>}
+  </>}
+
   {measured ? <Text style={styles.panelText}>
     {t('Start X {0}  Y {1}', signed(measured.start.x), signed(measured.start.y))}{'\n'}
     {t('End X {0}  Y {1}', signed(measured.end.x), signed(measured.end.y))}{'\n'}
@@ -700,28 +757,15 @@ return (
 <TouchableOpacity
   style={[styles.primaryButton, styles.editActionButton]}
   onPress={() => {
-    if (selectedLine === null) return;
-
-    const before = currentDocument();
-    const updated = [...fileContent];
+    if (selectedLine === null || sourceKind === 'dxf') return;
     try {
-    updated[selectedLine] = reviewMeasurementEdit(fileContent, selectedLine, {
-      X: editX,
-      Y: editY,
-      G: editG,
-      I: editI,
-      J: editJ,
-    }).source;
-    setEditError('');
+      const source = patchSourceLine(fileContent[selectedLine], { X: editX, Y: editY, G: editG, I: editI, J: editJ });
+      if (source === fileContent[selectedLine]) return;
+      applySourceDocument(replaceSourceLine(currentDocument(), selectedLine, source), selectedLine);
+      setEditError(reviewNotice);
     } catch (error) {
       setEditError(error instanceof Error ? error.message : 'Edit could not be validated.');
-      return;
     }
-
-    if (updated.every((line, index) => line === fileContent[index])) return;
-
-    setHistory(prev => [...prev, before]);
-    setFileContent(updated);
   }}
 >
   <Ionicons name="checkmark-outline" size={24} color="#fff" />
@@ -737,16 +781,13 @@ return (
     if (history.length === 0) return;
 
     const last = history[history.length - 1];
-
-    documentRef.current = last;
-    setFileContent(last.lines);
-    setLineEndings(last.endings);
-    setHasUtf8Bom(last.hasUtf8Bom);
+    documentRef.current = last.document;
+    setFileContent(last.document.lines);
+    setLineEndings(last.document.endings);
+    setHasUtf8Bom(last.document.hasUtf8Bom);
     setHistory(history.slice(0, -1));
-    if (selectedLine !== null) {
-      const values = readSourceLineValues(last.lines[selectedLine] ?? '');
-      setEditX(values.X ?? ''); setEditY(values.Y ?? ''); setEditG(values.G ?? ''); setEditI(values.I ?? ''); setEditJ(values.J ?? '');
-    }
+    setCheckerRun(undefined);
+    loadLineSelection(last.document.lines, last.selectedLine);
     setEditError('');
   }}
 >
@@ -765,13 +806,7 @@ return (
 <TouchableOpacity
   style={styles.toolButton}
   onPress={() => {
-    if (!canEdit) {
-  Alert.alert(
-    t('Account required'),
-    t('Please create an account to use production editing features.')
-  );
-  return;
-}
+    if (!editingAllowed()) return;
     if (selectedLine === null) { setEditError('Select a source line before adding a movement.'); return; }
     setInsertionAfter(selectedLine);
   }}
@@ -781,10 +816,8 @@ return (
 </TouchableOpacity>
 {insertionAfter !== null && <InsertMotionDialog document={currentDocument()} after={insertionAfter} onCancel={() => setInsertionAfter(null)} onApply={next => {
   if (!canEdit) { setInsertionAfter(null); return; }
-  setHistory([...history, currentDocument()]);
-  setFileContent(next.lines); setLineEndings(next.endings); setHasUtf8Bom(next.hasUtf8Bom);
-  // Keep selection on the original line so both Apply and Undo retain the same source scope.
-  setInsertionAfter(null); setEditError('');
+  applySourceDocument(next, insertionAfter);
+  setInsertionAfter(null); setEditError(reviewNotice);
 }} />}
 <TouchableOpacity
   style={styles.toolButton}
