@@ -9,7 +9,7 @@ const corrected = inserted.replace('G01 X0 Y0\r\n', '');
 const browser = await chromium.launch({ headless: true, ...(process.env.CHROMIUM_PATH ? { executablePath: process.env.CHROMIUM_PATH, args: ['--no-sandbox'] } : {}) });
 try {
   for (const width of [1100, 390]) {
-    const page = await browser.newPage({ viewport: { width, height: 850 }, acceptDownloads: true });
+    const page = await browser.newPage({ viewport: { width, height: 850 }, hasTouch: width < 500, isMobile: width < 500, acceptDownloads: true });
     await page.route('**/*', async route => {
       const url = new URL(route.request().url());
       if (url.origin === 'http://127.0.0.1:4173' && url.pathname === '/MAB-Path-Editor/path') {
@@ -43,6 +43,19 @@ try {
       return Buffer.concat(chunks).toString();
     };
     assert.equal(await exportSource(), program);
+    const activate = async locator => width < 500 ? locator.tap() : locator.click();
+    // User-reported regression: delete the selected physical line first, with
+    // a focused edit field; exercise real touch activation on the mobile run.
+    await activate(page.getByText('5. G01 X0 Y0', { exact: true }));
+    await page.getByLabel('Source X', { exact: true }).fill('0');
+    await activate(page.getByTestId('delete-source-line'));
+    await page.getByText('Deleted source line 5. 5 lines remaining. Undo is available.', { exact: true }).waitFor();
+    assert.equal(await page.getByText('5. G01 X0 Y0', { exact: true }).count(), 0);
+    await page.getByText('5. M30', { exact: true }).waitFor();
+    assert.equal(await exportSource(), program.replace('G01 X0 Y0\r\n', ''));
+    await activate(page.getByText('Undo', { exact: true }));
+    await page.getByText('5. G01 X0 Y0', { exact: true }).waitFor();
+    assert.equal(await exportSource(), program);
     await page.getByText('3. M3', { exact: true }).click();
     await page.getByText('Add Line', { exact: true }).click();
     await page.getByText(/Guided preview unavailable: M3/).waitFor();
@@ -53,7 +66,8 @@ try {
     assert.equal(await exportSource(), inserted);
     await page.getByText('6. G01 X0 Y0', { exact: true }).click();
     await page.getByText('Selected line: 6', { exact: true }).waitFor();
-    await page.getByRole('button', { name: 'Delete Line', exact: true }).click();
+    await activate(page.getByRole('button', { name: 'Delete Line', exact: true }));
+    await page.getByText('Deleted source line 6. 6 lines remaining. Undo is available.', { exact: true }).waitFor();
     await page.getByText('6. M30', { exact: true }).waitFor();
     assert.equal(await exportSource(), corrected);
     await page.getByText('Undo', { exact: true }).click();
