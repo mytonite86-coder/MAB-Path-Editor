@@ -1,0 +1,53 @@
+name: Operator editing browser regression
+
+on:
+  pull_request:
+    branches: [shared-product-access]
+    paths:
+      - 'Blueprint-Clean/frontend/**'
+      - '.github/workflows/operator-editing-browser.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  operator-editing:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    defaults:
+      run:
+        working-directory: Blueprint-Clean/frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: Blueprint-Clean/frontend/package-lock.json
+      - name: Install locked application dependencies
+        run: npm ci
+      - name: Run frontend tests and type check
+        run: |
+          node --test tests/*.test.ts
+          npx tsc --noEmit
+      - name: Build production web export
+        env:
+          EXPO_PUBLIC_BACKEND_URL: https://mab-path-editor.onrender.com
+        run: npm run release:web
+      - name: Install isolated browser test dependencies
+        run: |
+          npm install --prefix "$RUNNER_TEMP/mab-browser" --no-package-lock playwright@1.57.0
+          node "$RUNNER_TEMP/mab-browser/node_modules/playwright/cli.js" install --with-deps chromium
+      - name: Test actual desktop clicks and mobile taps
+        run: |
+          mkdir -p "$RUNNER_TEMP/mab-web"
+          ln -s "$PWD/dist" "$RUNNER_TEMP/mab-web/MAB-Path-Editor"
+          python3 -m http.server 4173 --bind 127.0.0.1 --directory "$RUNNER_TEMP/mab-web" &
+          server=$!
+          trap 'kill "$server" 2>/dev/null || true' EXIT
+          for i in {1..30}; do
+            curl --fail --silent --output /dev/null http://127.0.0.1:4173/MAB-Path-Editor/path.html && break
+            sleep 1
+          done
+          PLAYWRIGHT_MODULE="$RUNNER_TEMP/mab-browser/node_modules/playwright" node tests/operatorEditing.browser.mjs

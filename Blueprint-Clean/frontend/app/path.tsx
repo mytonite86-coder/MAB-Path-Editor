@@ -5,8 +5,8 @@ import {
   Text as NativeText,
   StyleSheet,
   TouchableOpacity,
+  Pressable,
   ScrollView,
-  Alert,
   Platform,
   useWindowDimensions,
 } from 'react-native';
@@ -121,6 +121,7 @@ const [rawEdit, setRawEdit] = useState<string | null>(null);
 const [fileName, setFileName] = useState('');
 const [importError, setImportError] = useState('');
 const [editError, setEditError] = useState('');
+const [deleteFeedback, setDeleteFeedback] = useState<{ kind: 'success' | 'error'; text: string } | null>(null);
 const [insertionAfter, setInsertionAfter] = useState<number | null>(null);
 const [previewWidth, setPreviewWidth] = useState(320);
 
@@ -172,12 +173,13 @@ const loadLineSelection = (lines: readonly string[], line: number | null) => {
   });
 };
 const selectSourceLine = (line: number) => {
+  setDeleteFeedback(null);
   setEditError('');
   loadLineSelection(fileContent, line);
 };
 const editingAllowed = () => {
   if (!canEdit) {
-    Alert.alert(t('Account required'), t('Please create an account to use production editing features.'));
+    setEditError(t('Please create an account to use production editing features.'));
     return false;
   }
   if (sourceKind === 'dxf') { setEditError('DXF is preview-only.'); return false; }
@@ -193,6 +195,26 @@ const applySourceDocument = (next: TextDocument, selection: number | null) => {
   loadLineSelection(next.lines, selection);
 };
 const reviewNotice = 'Edits are made at the operator’s own risk. Review all modified G-code against your controller and machine before running. Preview is not machine verification.';
+// Deleting a local source record is the same manual editing operation as editing
+// coordinates. It must not silently fail on web due to a transient auth state.
+// Export and copy still go through their existing premium/classroom authorization.
+const deleteSelectedLine = () => {
+  if (selectedLine === null) {
+    setDeleteFeedback({ kind: 'error', text: t('Select a source line.') });
+    return;
+  }
+  try {
+    const before = currentDocument();
+    const next = deleteSourceLine(before, selectedLine);
+    const removed = selectedLine + 1;
+    applySourceDocument(next, next.lines.length ? Math.min(selectedLine, next.lines.length - 1) : null);
+    setEditError(reviewNotice);
+    setDeleteFeedback({ kind: 'success', text: t('Deleted source line {0}. {1} lines remaining. Undo is available.', removed, next.lines.length) });
+  } catch (error) {
+    setDeleteFeedback({ kind: 'error', text: t('Could not delete line: {0}', error instanceof Error ? error.message : 'Unknown error') });
+  }
+};
+
 
 const programStructure = sourceKind === 'controller-text' && fileContent.length
   ? reconstructProgramStructure(fileContent, messerProgrammedNestProfile)
@@ -266,7 +288,7 @@ return (
   scrollEnabled={!scrollLocked}
   style={styles.container}
   contentContainerStyle={[styles.content, isCompact && styles.contentCompact]}
-  keyboardShouldPersistTaps="handled"
+  keyboardShouldPersistTaps="always"
 >
     <LanguageSelector />
     <View style={styles.pageHeader}>
@@ -319,7 +341,7 @@ return (
     setUnsupportedEntities(document.unsupportedEntities ?? {});
     setResolvedBlocks(document.resolvedBlocks ?? []);
     setHistory([]);
-    setRawEdit(null); setInsertionAfter(null);
+    setRawEdit(null); setInsertionAfter(null); setDeleteFeedback(null);
     setSelectedLine(null);
     setEditorMode('line');
     setSelectedPartId(null); selectedPartRef.current = null;
@@ -656,19 +678,7 @@ return (
     </ScrollView>
   )}
 
-  {selectedLine !== null && <ScrollView
-  scrollEnabled={true}
-  nestedScrollEnabled={true}
-  onStartShouldSetResponder={() => true}
-  onMoveShouldSetResponder={() => true}
-  style={{ maxHeight: 180 }}
->
-    <NativeText style={styles.panelText}>
-      {selectedLine !== null
-        ? fileContent[selectedLine]
-        : ''}
-    </NativeText>
-  </ScrollView>}
+  {selectedLine !== null && <NativeText style={styles.panelText}>{fileContent[selectedLine]}</NativeText>}
 
   {selectedLine !== null && <Text style={styles.panelText}>{coordinateDescription(fileContent, selectedLine)}</Text>}
   {selectedLine !== null && sourceKind !== 'dxf' && <>
@@ -676,12 +686,11 @@ return (
       <TouchableOpacity accessibilityRole="button" style={styles.toolButton} onPress={() => {
         if (editingAllowed()) { setRawEdit(fileContent[selectedLine]); setEditError(''); }
       }}><Text style={styles.toolButtonText}>Edit source line</Text></TouchableOpacity>
-      <TouchableOpacity accessibilityRole="button" accessibilityLabel={t('Delete Line')} style={[styles.toolButton, { borderColor: '#E51F2D' }]} onPress={() => {
-        if (!editingAllowed()) return;
-        const next = deleteSourceLine(currentDocument(), selectedLine);
-        applySourceDocument(next, next.lines.length ? Math.min(selectedLine, next.lines.length - 1) : null);
-        setEditError(reviewNotice);
-      }}><Ionicons name="trash-outline" size={20} color="#FFB8BC" /><Text style={styles.toolButtonText}>Delete Line</Text></TouchableOpacity>
+      <Pressable testID="delete-source-line" accessibilityRole="button" accessibilityLabel={t('Delete Line')}
+        style={({ pressed }) => [styles.toolButton, { borderColor: '#E51F2D', backgroundColor: pressed ? '#6C1E28' : '#31161C' }]}
+        onPress={deleteSelectedLine}>
+        <Ionicons name="trash-outline" size={20} color="#FFB8BC" /><Text style={styles.toolButtonText}>Delete Line</Text>
+      </Pressable>
     </View>
     {rawEdit !== null && <>
       <TextInput accessibilityLabel="Source G-code line" style={styles.fieldInput} value={rawEdit} onChangeText={setRawEdit} autoCapitalize="none" autoCorrect={false} />
@@ -700,6 +709,8 @@ return (
       </View>
     </>}
   </>}
+
+  {deleteFeedback && <Text testID="delete-line-feedback" accessibilityRole="alert" style={[styles.panelText, { color: deleteFeedback.kind === 'success' ? '#75D5A3' : '#FF9F0A' }]}>{deleteFeedback.text}</Text>}
 
   {measured ? <Text style={styles.panelText}>
     {t('Start X {0}  Y {1}', signed(measured.start.x), signed(measured.start.y))}{'\n'}
@@ -788,6 +799,7 @@ return (
     setHistory(history.slice(0, -1));
     setCheckerRun(undefined);
     loadLineSelection(last.document.lines, last.selectedLine);
+    setDeleteFeedback(null);
     setEditError('');
   }}
 >

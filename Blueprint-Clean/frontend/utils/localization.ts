@@ -58,6 +58,10 @@ const rows: readonly (readonly [string, string, string, string])[] = [
   ['More Tools','Meer hulpmiddelen','Altri strumenti','Autres outils'],
   ['Add Line','Regel toevoegen','Aggiungi riga','Ajouter une ligne'],
   ['Delete Line','Regel verwijderen','Elimina riga','Supprimer la ligne'],
+  ['Deleted source line {0}. {1} lines remaining. Undo is available.','Bronregel {0} verwijderd. {1} regels over. Ongedaan maken is beschikbaar.','Riga sorgente {0} eliminata. Restano {1} righe. È possibile annullare.','Ligne source {0} supprimée. {1} lignes restantes. Annulation possible.'],
+  ['Could not delete line: {0}','Kan regel niet verwijderen: {0}','Impossibile eliminare la riga: {0}','Impossible de supprimer la ligne : {0}'],
+  ['Select a source line.','Selecteer een bronregel.','Seleziona una riga sorgente.','Sélectionnez une ligne source.'],
+
   ['Edit source line','Bronregel bewerken','Modifica riga sorgente','Modifier la ligne source'],
   ['Source G-code line','G-codebronregel','Riga sorgente codice G','Ligne source de code G'],
   ['Apply source line','Bronregel toepassen','Applica riga sorgente','Appliquer la ligne source'],
