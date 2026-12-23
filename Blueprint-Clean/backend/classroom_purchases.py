@@ -33,6 +33,7 @@ class PaidClassroomPurchase:
     expands: str | None = None
     tier: str = "education"
     line_id: str | None = None
+    seats_per_item: int = 1
 
 
 async def record_purchase_review(orders, source, transaction, reason):
@@ -49,6 +50,10 @@ async def fulfill_paid_classroom_purchase(orders, licenses, purchase, deliver, r
     validate_capacity(purchase.seats)
     key = purchase_key(purchase.source, purchase.transaction)
     snapshot = asdict(purchase)
+    # Legacy individual-seat purchases used no multiplier. Keep their original
+    # snapshot shape so paid-order retries remain idempotent across this release.
+    if purchase.seats_per_item == 1:
+        snapshot.pop("seats_per_item")
     # An ISO string preserves timezone and fidelity across BSON round trips.
     expiry = snapshot["expires_at"]
     snapshot["expires_at"] = None if expiry is None else expiry.isoformat()
