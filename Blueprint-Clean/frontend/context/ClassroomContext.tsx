@@ -50,7 +50,7 @@ export function ClassroomProvider({ children }: { children: ReactNode }) {
   };
 
   const activate = async (entered: string, number: number) => {
-    if (busy.current || current.current) throw new Error('Finish or sign out of the current classroom session first.');
+    if (busy.current || current.current) throw new Error('Finish or sign out of the current seat session first.');
     const code = entered.trim().toUpperCase();
     busy.current = true;
     try {
@@ -79,7 +79,7 @@ export function ClassroomProvider({ children }: { children: ReactNode }) {
       const { valid_until: until } = await request<{ valid_until: string }>('validate', { key: active.key });
       if (current.current !== active || releasing.current) return false;
       if (!(Date.parse(until) > Date.now())) {
-        setNotice('The server did not confirm a current classroom lease.');
+        setNotice('The server did not confirm a current seat lease.');
         return false;
       }
       setNotice('');
@@ -88,9 +88,9 @@ export function ClassroomProvider({ children }: { children: ReactNode }) {
       if (current.current !== active || releasing.current) return false;
       if (error instanceof ClassroomRequestError && error.status === 401) {
         clear();
-        setNotice('The classroom seat expired or was released. Sign in again to export.');
+        setNotice('The seat expired or was released. Sign in again to export.');
       } else {
-        setNotice('Connect to the classroom service before exporting.');
+        setNotice('Connect to the seat licensing service before exporting.');
       }
       return false;
     }
