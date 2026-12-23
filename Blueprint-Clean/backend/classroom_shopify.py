@@ -21,12 +21,15 @@ from classroom_purchases import (
 from shopify_delivery import normalize_shopify_customer_email
 
 
+CORPORATE_MINIMUM_SEATS = 4
+# Kind, cents per seat, seats granted for each purchased Shopify item.
 VARIANTS = {
-    "MAB_CLASSROOM_EDUCATION_VARIANT_ID": ("education", 2100),
-    "MAB_CLASSROOM_EXPANSION_VARIANT_ID": ("education-expansion", 2100),
-    "MAB_CLASSROOM_CORPORATE_VARIANT_ID": ("corporate", 2500),
-    "MAB_CLASSROOM_CORPORATE_EXPANSION_VARIANT_ID": ("corporate-expansion", 2500),
-    "MAB_CLASSROOM_PROMOTION_VARIANT_ID": ("promotion", 1500),
+    "MAB_CLASSROOM_EDUCATION_VARIANT_ID": ("education", 2100, 1),
+    "MAB_CLASSROOM_EXPANSION_VARIANT_ID": ("education-expansion", 2100, 1),
+    "MAB_CLASSROOM_CORPORATE_VARIANT_ID": ("corporate", 2500, 1),
+    "MAB_CLASSROOM_CORPORATE_EXPANSION_VARIANT_ID": ("corporate-expansion", 2500, 1),
+    "MAB_CORPORATE_BUNDLE_VARIANT_ID": ("corporate-bundle", 2500, CORPORATE_MINIMUM_SEATS),
+    "MAB_CLASSROOM_PROMOTION_VARIANT_ID": ("promotion", 1500, 1),
 }
 
 
@@ -73,16 +76,18 @@ def parse_shopify_purchase(order, shop, settings):
     order_id = order_number(order.get("id"))
     if len(selected) != 1:
         raise ReviewRequired("Use one classroom variant with the desired seat quantity per order.")
-    item, (kind, cents) = selected[0]
+    item, (kind, cents, seats_per_item) = selected[0]
     if build_fulfillment_route({"line_items": [item]})["product_type"] != "ignored":
         raise ReviewRequired("A classroom variant cannot overlap a commercial or service item.")
-    seats = item.get("quantity")
+    quantity = item.get("quantity")
+    validate_capacity(quantity)
+    seats = quantity * seats_per_item
     validate_capacity(seats)
-    if (item.get("current_quantity", seats) != seats
+    if (item.get("current_quantity", quantity) != quantity
             or item.get("discount_allocations")
             or usd_cents(item.get("total_discount", "0")) != 0
             or usd_cents(order.get("total_discounts", "0")) != 0
-            or usd_cents(item.get("price")) != cents
+            or usd_cents(item.get("price")) != cents * seats_per_item
             or usd_cents(order.get("total_price")) < seats * cents):
         raise ReviewRequired("Classroom quantity or paid price differs from approved terms.")
 
@@ -99,7 +104,8 @@ def parse_shopify_purchase(order, shop, settings):
         expands = purchase_key(source, match[1])
     purchase = PaidClassroomPurchase(
         source, order_id, recipient, seats, cents, expands=expands,
-        tier=kind.removesuffix("-expansion"), line_id=order_number(item.get("id")),
+        tier="corporate" if kind == "corporate-bundle" else kind.removesuffix("-expansion"),
+        line_id=order_number(item.get("id")), seats_per_item=seats_per_item,
     )
     return purchase, kind
 
@@ -118,11 +124,14 @@ def refund_evidence(payload, purchase):
     if not matches:
         raise ReviewRequired("Refund lacks the original classroom line item.")
     quantity = 0
+    seats_per_item = purchase.get("seats_per_item", 1)
+    if type(seats_per_item) is not int or seats_per_item < 1:
+        raise ReviewRequired("Invalid original seat allocation.")
     for line in matches:
         qty = line.get("quantity")
-        if type(qty) is not int or qty < 1 or usd_cents(line.get("subtotal")) != qty * purchase["unit_cents"]:
-            raise ReviewRequired("Classroom refund is not a whole-seat refund.")
-        quantity += qty
+        if type(qty) is not int or qty < 1 or usd_cents(line.get("subtotal")) != qty * seats_per_item * purchase["unit_cents"]:
+            raise ReviewRequired("Refund is not a whole purchased seat or bundle refund.")
+        quantity += qty * seats_per_item
     transactions = [t for t in payload.get("transactions") or [] if isinstance(t, dict) and
                     t.get("kind") == "refund" and t.get("status") == "success" and t.get("currency") == "USD"]
     ids = [order_number(t.get("id")) for t in transactions]
@@ -145,6 +154,12 @@ def register_classroom_shopify_routes(router, orders, licenses, verify_webhook, 
             if parsed is None:
                 return {"status": "ignored"}
             purchase, kind = parsed
+            # New corporate initial purchases must contain at least four seats.
+            # Honor a previously recorded purchase on replay without changing its terms.
+            if kind == "corporate" and purchase.seats < CORPORATE_MINIMUM_SEATS:
+                prior = await orders.find_one({"_id": purchase_key(purchase.source, purchase.transaction)})
+                if not prior or not prior.get("purchase"):
+                    raise ReviewRequired("Corporate pricing requires at least four initial seats.")
             if kind in ("education", "education-expansion", "promotion"):
                 await claim_education_approval(
                     orders, order_attribute(order, "mab_education_approval"),
